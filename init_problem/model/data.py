@@ -2,7 +2,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-STATE_DIM = 2
+STATE_DIM = 2     #2D PES
 
 def evenly_spaced_indices(total: int, count: int) -> np.ndarray:
     """Select a chronological, evenly distributed subset before any shuffling."""
@@ -58,6 +58,18 @@ def get_potential_settings(path: Path) -> tuple[str, float, float, float]:
     raise ValueError(f"Cannot determine potential type for data archive: {path}")
 
 
+def get_chain_geometry(path: Path) -> tuple[float, int]:
+    """Read chain period and cell count, retaining legacy defaults for old archives."""
+    with np.load(path) as data:
+        period = float(data["box_length"].item()) if "box_length" in data else 32.0
+        n_cells = int(data["n_cells"].item()) if "n_cells" in data else 8
+    if not np.isfinite(period) or period <= 0:
+        raise ValueError(f"Invalid chain box_length in data archive: {path}")
+    if n_cells < 1:
+        raise ValueError(f"Invalid n_cells in data archive: {path}")
+    return period, n_cells
+
+
 def get_potential_type(path: Path) -> str:
     """Compatibility helper returning only the potential type."""
     return get_potential_settings(path)[0]
@@ -80,6 +92,7 @@ def load_equilibrium_bundle(
     diffusion_frames: int,
     seed: int = 7,
     trajectory: int = 1,
+    include_diffusion: bool = True,
 ):
     """Read samples and references from one selected trajectory."""
     with np.load(path) as data:
@@ -88,16 +101,19 @@ def load_equilibrium_bundle(
             raise ValueError(f"trajectory must be between 1 and {len(all_positions)}")
         # keep the model on one initial position because it has no trajectory id
         positions = all_positions[trajectory - 1:trajectory]
-        times = data["md_time"]
-        if times.ndim != 1 or len(times) != positions.shape[1]:
-            raise ValueError("The md_time array must match the saved frame count")
         samples_all = positions.reshape(-1, positions.shape[-1])
         count = min(max_samples, len(samples_all))
         indices = evenly_spaced_indices(len(samples_all), count)
         samples = samples_all[indices]
         true_samples = samples_all.copy()
-        diffusion_positions = positions[0, :diffusion_frames].copy()
-        diffusion_times=times[:diffusion_frames].copy()
+        if include_diffusion:
+            times = data["md_time"]
+            if times.ndim != 1 or len(times) != positions.shape[1]:
+                raise ValueError("The md_time array must match the saved frame count")
+            diffusion_positions = positions[0, :diffusion_frames].copy()
+            diffusion_times = times[:diffusion_frames].copy()
+        else:
+            diffusion_positions = diffusion_times = None
     return (
         torch.from_numpy(samples.astype(np.float32, copy=False)),   #train data
         true_samples,

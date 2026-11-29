@@ -1,0 +1,31 @@
+{
+  "data": "/Users/clarawimmelmann/Desktop/Energy_specialCourse/init_problem/MD/train_data/3D_double_well_adjusted_1e8steps_5e4burn_20261126_1008_trans1.npz",
+  "base_checkpoint": "/Users/clarawimmelmann/Desktop/Energy_specialCourse/init_problem/predictions/2D/double-well/diffusion/100epochs_90000samples_freeze0_seedrandom_20261126_1333_checkpoint.pt",
+  "sample_min": 10000,
+  "sample_max": 100000,
+  "sample_points": 5,
+  "sample_scale": "linear",
+  "epoch_values": [
+    25,
+    50,
+    75,
+    100
+  ],
+  "freeze_levels": [
+    0,
+    1,
+    2
+  ],
+  "control_samples": 100000,
+  "control_epochs": 100,
+  "control_freeze": 0,
+  "repeats": 3,
+  "holdout_fraction": 0.0001,
+  "trajectory": 1,
+  "period": 32.0,
+  "generated_samples": 1000,
+  "wasserstein_method": "sliced",
+  "seed": 2026,
+  "save_checkpoints": false,
+  "model": "diffusion"
+}

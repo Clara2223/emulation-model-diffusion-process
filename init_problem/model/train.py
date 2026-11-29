@@ -1,6 +1,7 @@
 from math import log
 
 import torch
+from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 
 from .checkpoint import save_training_checkpoint
@@ -17,13 +18,36 @@ def _fit(
     checkpoint_path=None,
     checkpoint_metadata=None,
     resume_checkpoint=None,
+    frozen_hidden_layers=0,
+    on_epoch_end=None,
 ):
     if len(loader.dataset) == 0:
         raise ValueError("Cannot train with an empty data loader")
     if validation_loader is not None and len(validation_loader.dataset) == 0:
         raise ValueError("Cannot validate with an empty data loader")
 
-    optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+    linear_layers = [
+        layer for layer in model.modules() if isinstance(layer, nn.Linear)
+    ]
+    if not linear_layers:
+        raise ValueError("Fine-tuning requires a model with Linear layers")
+    hidden_layers = linear_layers[:-1]
+    if not 0 <= frozen_hidden_layers <= len(hidden_layers):
+        raise ValueError(
+            f"frozen_hidden_layers must be between 0 and {len(hidden_layers)}"
+        )
+    for index, layer in enumerate(hidden_layers):
+        for parameter in layer.parameters():
+            parameter.requires_grad_(index >= frozen_hidden_layers)
+    for parameter in linear_layers[-1].parameters():
+        parameter.requires_grad_(True)
+    trainable_parameters = [
+        parameter for parameter in model.parameters() if parameter.requires_grad
+    ]
+    if not trainable_parameters:
+        raise ValueError("At least one model parameter must remain trainable")
+
+    optimizer = torch.optim.Adam(trainable_parameters, lr=1e-3)
     training_history = []
     validation_history = []
     if resume_checkpoint is not None:
@@ -66,6 +90,8 @@ def _fit(
             validation_history.append(
                 validation_total_loss / validation_sample_count,
             )
+        if on_epoch_end is not None:
+            on_epoch_end()
 
     if checkpoint_path is not None:
         save_training_checkpoint(
@@ -92,6 +118,8 @@ def train_score(
     checkpoint_path=None,
     checkpoint_metadata=None,
     resume_checkpoint=None,
+    frozen_hidden_layers=0,
+    on_epoch_end=None,
 ):
     # Train the score model on X_tau = Z + sigma_tau * E.
     def score_loss(Z, sigma_tau, E):
@@ -125,7 +153,8 @@ def train_score(
     return _fit(
         model, loader, validation_loader, training_loss,
         lambda batch: score_loss(*batch), epochs, checkpoint_path,
-        checkpoint_metadata, resume_checkpoint,
+        checkpoint_metadata, resume_checkpoint, frozen_hidden_layers,
+        on_epoch_end,
     )
 
 
@@ -140,6 +169,8 @@ def train_flow(
     checkpoint_path=None,
     checkpoint_metadata=None,
     resume_checkpoint=None,
+    frozen_hidden_layers=0,
+    on_epoch_end=None,
 ):
     """Train the flow model on random noise-to-data interpolation points."""
     def flow_loss(Z, E, tau):
@@ -167,5 +198,6 @@ def train_flow(
     return _fit(
         model, loader, validation_loader, training_loss,
         lambda batch: flow_loss(*batch), epochs, checkpoint_path,
-        checkpoint_metadata, resume_checkpoint,
+        checkpoint_metadata, resume_checkpoint, frozen_hidden_layers,
+        on_epoch_end,
     )

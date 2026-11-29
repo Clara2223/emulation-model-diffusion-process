@@ -12,9 +12,15 @@ def compute_potential(
     barrier_width=0.25,
     period=CHAIN_PERIOD,
     well_amplitude=3.0,
+    n_cells=8,
 ):
     if potential_type == "chain":
-        centers = (period / 8 * np.arange(8)[:, None] + [-1.0, 1.0]).ravel()
+        cell_spacing = period / n_cells
+        well_separation = cell_spacing / 2
+        centers = (
+            cell_spacing * np.arange(n_cells)[:, None]
+            + [-well_separation / 2, well_separation / 2]
+        ).ravel()
         dx = (np.asarray(x)[..., None] - centers + period / 2) % period - period / 2
         dy = np.asarray(y)[..., None]
         wells = well_amplitude * np.exp(-0.5 * ((dx / 0.5) ** 2 + (dy / 0.5) ** 2))

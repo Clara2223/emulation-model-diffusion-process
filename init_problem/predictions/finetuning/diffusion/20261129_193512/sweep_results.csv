@@ -1,0 +1,11 @@
+sweep,parameter,value,repeat,seed,frozen_hidden_layers,max_samples,epochs,wasserstein_distance,wasserstein_method,checkpoint
+frozen_layers,frozen_hidden_layers,0,1,2026,0,100000,100,0.1377782491626917,sliced,
+frozen_layers,frozen_hidden_layers,1,1,2026,1,100000,100,0.14612005591027555,sliced,
+frozen_layers,frozen_hidden_layers,2,1,2026,2,100000,100,0.24327764203850968,sliced,
+training_samples,max_samples,10000,1,2026,0,10000,100,0.14479789853695824,sliced,
+training_samples,max_samples,55000,1,2026,0,55000,100,0.07479984985253495,sliced,
+training_samples,max_samples,100000,1,2026,0,100000,100,0.1377782491626917,sliced,
+epochs,epochs,25,1,2026,0,100000,25,0.09336357059849774,sliced,
+epochs,epochs,50,1,2026,0,100000,50,0.05364184736249626,sliced,
+epochs,epochs,75,1,2026,0,100000,75,0.2402768190913548,sliced,
+epochs,epochs,100,1,2026,0,100000,100,0.1377782491626917,sliced,

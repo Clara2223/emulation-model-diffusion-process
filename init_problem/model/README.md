@@ -20,20 +20,35 @@ Both models learn the 2D equilibrium distribution of positions `(x, y)` only. Ne
 
 All model paths use the shared `DEVICE` selected in `model_2D.py`. Training uses direct PyTorch optimizer loops on that device. The 2D runner keeps its dataset CPU-backed and moves each batch to the selected device; the 3D runner creates state and condition tensors as `float32` on that device. NumPy-backed loading uses `torch.from_numpy` where CPU storage is intentional.
 
-The 2D prediction-results figure uses a 3-by-2 layout: the training MD count
-heatmap over the potential and the existing MD-vs-generated density comparison
-are on the first row; the potential-energy distributions and x-position
-marginal/potential profile are on the second; the learned score (diffusion) or
-velocity (flow) field and the selected training trajectory versus physical MD
-time are on the third. The generated-data legend identifies the selected model
-as either diffusion or flow.
-
-When replotting a 2D checkpoint, `--stop-time` limits the final trajectory panel
-to that physical MD time; it defaults to the end of the data archive. For
-example, from `init_problem`:
+The default 2D results figure is a 2-by-2 layout: potential-energy
+distributions, x-position marginal with the potential profile, learned score
+(diffusion) or velocity (flow) field, and a Wasserstein-2 scatter comparison.
+The Wasserstein panel has no marginal-density side plots. Training-density,
+MD-vs-generated-density, and training-trajectory panels are not shown by
+default, but remain available with `--results-view`:
 
 ```bash
-python -m model.predict --checkpoint predictions/path_to_checkpoint.pt --plot results --stop-time 10
+python -m model.run --results-view wasserstein
+python -m model.run --results-view trajectory
+python -m model.run --results-view legacy
+python -m model.predict --checkpoint predictions/path_to_checkpoint.pt \
+  --plot results --results-view learned-field
+```
+
+`--results-view` accepts `summary` (the default 2-by-2), `legacy` (the original
+3-by-2 figure), or one full-size panel: `training-density`, `model-density`,
+`potential-energy`, `x-marginal`, `learned-field`, `trajectory`, or
+`wasserstein`. The option works both while running and when plotting a saved
+2D checkpoint. A checkpoint's Wasserstein panel uses a fixed evenly spaced
+10% archive holdout by default, or its saved `holdout_fraction` when available.
+
+When viewing the optional trajectory panel, `--stop-time` limits it to that
+physical MD time; it defaults to the end of the data archive. For example, from
+`init_problem`:
+
+```bash
+python -m model.predict --checkpoint predictions/path_to_checkpoint.pt \
+  --plot results --results-view trajectory --stop-time 10
 ```
 
 Checkpoint loss plots overlay training and validation loss by default. Choose a
@@ -52,7 +67,7 @@ saved `md_time` interval.
 
 The plotted potential is read from the dataset metadata. Older archives without this metadata are identified from their filename (`chain` or `double_well`); unrecognized names raise an error instead of silently plotting the wrong potential. H-barrier plots use the saved ridge amplitude and width.
 
-For chain archives, both runners map only x to `(x % period) / period` before normalization and noise is added. Set the period with `--period` (default 32); y and physical MD time are unchanged. Generated x values are mapped back to the physical period, and logs identify this input treatment as `fractional_x_v1` and record the selected period. The models' internal diffusion/flow coordinate is named `tau`; `t` refers to physical MD time.
+For chain archives, both runners map only x to `(x % period) / period` before normalization and noise is added. The period is read from the archive's `box_length` metadata; `--period` can explicitly override it. Older archives without this metadata use the legacy default 32. y and physical MD time are unchanged. Generated x values are mapped back to the physical period, and logs identify this input treatment as `fractional_x_v1` and record the selected period. The models' internal diffusion/flow coordinate is named `tau`; `t` refers to physical MD time.
 
 Each new prediction-log entry also records mean marginal and joint histogram Hellinger distances between reference and generated samples. Both range from 0 (matching histograms) to 1 (maximally different); the CSV begins with brief metric definitions. These are logged metrics only and do not alter the existing 2D plots. Sampler settings are included in the log and output filename: diffusion records noise levels and steps per level, while flow records ODE integration steps.
 
@@ -74,13 +89,17 @@ python -m init_problem.model.run_3D --data path/to/archive_with_initial_position
 
 `--objective joint` trains diffusion or flow on `(x, y, physical MD time)` samples and learns their joint distribution, not temporal order. `--objective condition` learns position snapshots `(x, y)` conditioned on physical MD time and each trajectory's initial `(x, y)` position by concatenating conditions at the network input. `--objective AdaLN` uses those same conditions to scale and shift normalized hidden features at each layer. Both conditional objectives use all trajectories by default; pass one or more 1-based trajectory numbers with `--trajectory` to select a subset, for example `--trajectory 1 2 3`. The joint objective uses one trajectory. Conditional models generate snapshots for sampled time/initial-position conditions; they do not roll generated states forward as transition models. Generated arrays, a comparison figure, and training loss are saved separately. Non-chain 2D behavior remains unchanged.
 
-Generate a double-well trajectory with an automatically adjusted Gaussian-well depth:
+Generate a double-well trajectory with an amplitude chosen for a target transition count:
 
 ```bash
-python MD/MD_sim.py --dimension 3 --n-trajectories 4 --potential double-well-adjusted
+python -m MD.MD_sim --dimension 3 --n-trajectories 4 --potential double-well --target-transitions-half 1
 ```
 
-The integrator advances every MD step but stores one frame every 10 steps (`save_stride=10`); `md_time` records the physical time for each saved frame. The 3D mode stores x, y, and normalized time in `positions`, while `md_time` retains physical time; the condition model uses the physical `md_time` array and the separately saved `initial_positions`. The adjusted mode uses the shared classical harmonic-TST calculation in `MD/TST_rate.py` to choose the amplitude of the existing negative Gaussian wells, targeting the requested number of transitions in the first half of production. This changes the well depth and the naturally occurring barrier between the wells; it adds no ridge or extra Gaussian. For the default run and one target event, the inferred barrier is about `5.17` energy units and well amplitude about `7.22`. TST is an estimate, not a guarantee of the observed count. Set the target with `--target-transitions-half`; for a fixed-depth double well, use `--well-amplitude` (default `3`). `double-well-Hbarrier` remains accepted as an alias for `double-well-adjusted`.
+The integrator advances every MD step but stores one frame every 10 steps (`save_stride=10`); `md_time` records the physical time for each saved frame. The 3D mode stores x, y, and normalized time in `positions`, while `md_time` retains physical time; the condition model uses the physical `md_time` array and the separately saved `initial_positions`.
+
+The MD simulator has one `double-well` potential type. Choose exactly one amplitude mode: `--target-transitions-half N` estimates the Gaussian-well amplitude using harmonic TST for N expected transitions in the first half of production, while `--well-amplitude A` sets a fixed amplitude. The estimated transition count is approximate, not guaranteed. If neither option is supplied, the amplitude is 3. The same options can be used with `--potential chain`; target-based amplitude selection for the chain uses the harmonic double-well TST estimate.
+
+For a chain, `--n-cells` sets the number of repeated cells, with two wells per cell. The default is 8 cells (16 wells) spread over the 16-unit periodic box. For example, use `--potential chain --n-cells 6` for 12 wells. The archive stores its `box_length` and `n_cells`; the model runners read these values so the period and plotted potential match the generated data. Older archives without geometry metadata retain the legacy period-32, 8-cell defaults. New archive names include the amplitude (rounded to at most two decimal places) and, for chains, the cell count.
 
 In both the 2D and 3D runners, `--max-samples` caps how many training examples are used. If the cap is smaller than the archive, examples are first selected at even intervals across the chronological data; if the cap covers the archive, all frames are used. Only after this selection are examples shuffled for the deterministic train/validation split. Condition training keeps each selected position paired with its physical time and trajectory's initial position. Training reserves 10% of the selected examples for validation. Diffusion training samples `tau` uniformly from `[1e-6, 1)` and sets `sigma_tau = sigma_min * (sigma_max / sigma_min)**tau`, with `sigma_min=0.02` and `sigma_max=1`. It then forms `X_tau = Z + sigma_tau * E`; `sigma_tau` is the noise scale used by the score model. The 2D trainer reuses fixed validation noise and `tau` so its curve is comparable across epochs. The loss plot contains both training and validation loss by epoch. Diffusion generation separately uses a descending discrete sigma schedule for its Euler-Maruyama Langevin updates.
 
@@ -97,6 +116,83 @@ Training checkpoints are not saved by default. Add `--save-checkpoint` to either
 runner to save the model weights, optimizer state, normalization values, run
 settings, and loss histories as a small `.pt` file in `init_problem/predictions/`.
 The checkpoint filename includes the run settings and timestamp.
+
+### Fine-tuning trend sweeps
+
+From `init_problem`, run three one-factor-at-a-time sweeps (frozen layers,
+training sample count, then epochs) from the same 2D checkpoint:
+
+```bash
+python -m model.sweep \
+  --data MD/train_data/path_to_finetuning_data.npz \
+  --base-checkpoint predictions/path_to_base_checkpoint.pt
+```
+
+The defaults use 10 linearly spaced sample counts, epoch values
+`25,50,...,250`, frozen-layer levels `0,1,2`, three repeats per setting,
+control settings of 100,000 samples / 100 epochs / zero frozen layers, and a
+fixed 10% held-out subset for Wasserstein-2 evaluation. The sample-count range
+defaults to 10,000–100,000; override it with `--sample-min` and `--sample-max`
+when needed to fit the available training archive. Each repeat starts from the
+same checkpoint with a different seed. Sweep outputs are grouped by model and
+timestamp under `predictions/finetuning/`, for example:
+
+```text
+predictions/finetuning/diffusion/20261126_140118/
+  sweep_results.csv
+  sweep_summary.csv
+  sweep_trends.png
+  sweep_status.json
+  sweep_config.json
+```
+
+Only the trend figure is generated for the sweep; per-run plots, generated
+sample archives, and prediction logs are skipped. Dataset arrays and the base
+checkpoint are loaded once, then each run is trained and evaluated in-process.
+`md_time` and the Einstein, Kramers, and histogram-distance diagnostics are
+skipped because sweeps do not plot or log them. Checkpoints are not saved unless
+`--save-checkpoints` is passed; when enabled, the checkpoint paths are recorded
+in the results CSV for later resampling. The results CSV is flushed after each
+completed run, and the summary CSV/trend figure are refreshed as results arrive.
+`sweep_status.json` tracks the active run, elapsed time, and estimated time
+remaining; it is refreshed about every 30 seconds between training epochs. The
+sweep prints its folder and status file path at startup. Flow-model sweeps use
+the parallel `predictions/finetuning/flow/` folder.
+
+Add `--save-checkpoints` to the sweep command when per-run checkpoints are
+needed. Older sweep configurations predate this option; resuming one requires
+`--save-checkpoints` to preserve its original checkpoint behavior.
+
+Press Ctrl+C to stop the sweep. Completed runs remain saved; an interrupted run
+is retried from its base checkpoint when resumed. Resume with the same sweep
+arguments and the folder created by the original run:
+
+```bash
+python -m model.sweep \
+  --data MD/train_data/path_to_finetuning_data.npz \
+  --base-checkpoint predictions/path_to_base_checkpoint.pt \
+  --resume-dir predictions/finetuning/diffusion/TIMESTAMP
+```
+
+Resume checks the saved configuration so settings cannot silently change.
+For older sweep folders created before `sweep_config.json` was added, pass
+`--adopt-legacy-results` only after confirming the original sweep arguments
+match; those older runs cannot be checked against a saved manifest.
+
+To draw fresh samples later from a sweep checkpoint, first run the sweep with
+`--save-checkpoints`, then from `init_problem` run:
+
+```bash
+python -m model.predict \
+  --checkpoint predictions/finetuning/diffusion/TIMESTAMP/checkpoints/path_to_run_checkpoint.pt \
+  --plot results --resample --generated-samples 5000
+```
+
+Copy the full checkpoint path from the `checkpoint` column in the sweep results
+CSV. Sweep runs do not pre-save generated samples; the first results plot samples
+from the checkpoint and caches them beside it. Later plots reuse that cache unless
+`--resample` is specified.
+
 Resume training by passing the checkpoint to either runner:
 
 ```bash
@@ -135,4 +231,9 @@ is the number of additional epochs. The resumed run writes a new checkpoint when
 
 Both networks are deliberately small MLPs. The diffusion implementation is a compact score-based baseline, not a full DDPM/SDE solver. Einstein diffusion and the Kramers rate remain MD-trajectory diagnostics; they are not predicted by either 2D model.
 
-Each PNG in `init_problem/predictions/` is registered in `prediction_log.csv` with its model version, Einstein diffusion, Kramers barrier height, Kramers transition rate, and device.
+Each run compares held-out `(x, y)` validation positions with generated `(x, y)`
+positions once after training. The final Wasserstein-2 score is recorded
+in `prediction_log.csv` and appears in the default 2-by-2 results figure.
+Select `--wasserstein-method exact|sinkhorn|sliced` to choose the calculation;
+the default is `sliced`. Exact and Sinkhorn use dense pairwise costs and are
+best for smaller sample sets.

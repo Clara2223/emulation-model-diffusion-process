@@ -1,0 +1,10 @@
+{
+  "state": "complete",
+  "started_at": "2026-11-29T19:35:12+01:00",
+  "updated_at": "2026-11-29T19:39:34+01:00",
+  "completed_runs": 10,
+  "total_runs": 10,
+  "elapsed_seconds": 261.81567187499604,
+  "estimated_remaining_seconds": 0.0,
+  "current_run": null
+}

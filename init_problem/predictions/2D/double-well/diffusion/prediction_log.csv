@@ -1,0 +1,7 @@
+# histogram_marginal_hellinger: mean per-coordinate Hellinger distance between reference and generated sample histograms; 0=identical, 1=maximal.
+# histogram_joint_hellinger: Hellinger distance between full multivariate histograms; 0=identical, 1=maximal.
+# wasserstein_distance: Wasserstein-2 distance between validation and generated samples; method is recorded in wasserstein_method.
+# crossing_rate: basin-label changes per unit of physical MD time; defined for trajectory-model runs only.
+timestamp,png,model_version,einstein_diffusion,kramers_barrier_height,kramers_transition_rate,sampling_config,histogram_marginal_hellinger,histogram_joint_hellinger,wasserstein_distance,wasserstein_method,reference_crossing_rate,generated_crossing_rate,device
+2026-11-26T13:19:17,150epochs_90000samples_freeze0_seedrandom_20261126_1318_samples.png,xy_v1_diffusion,0.00000573,2.09077838,0.00253156,noise_levels=12;steps_per_level=50,0.11783404,0.20037962,0.09731626,sliced,,,cpu
+2026-11-26T13:34:31,100epochs_90000samples_freeze0_seedrandom_20261126_1333_samples.png,xy_v1_diffusion,0.00000573,2.09077838,0.00253156,noise_levels=12;steps_per_level=50,0.11353840,0.18714831,0.08178598,sliced,,,cpu

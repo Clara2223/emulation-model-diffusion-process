@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from .data import evenly_spaced_indices, get_potential_settings
+from .data import evenly_spaced_indices, get_chain_geometry, get_potential_settings
 from .checkpoint import (
     checkpoint_option,
     checkpoint_settings,
@@ -36,12 +36,12 @@ from .predict import (
 #### chain of wells
     #DEFAULT_DATA = Path(__file__).resolve().parents[1] /"MD"/ "train_data" / "3D_chain_1e8steps_5e4burn_20261021_2133.npz"
 #DEFAULT_DATA = Path(__file__).resolve().parents[1] /"MD"/ "train_data" / '3D_chain_1e8steps_0e0burn_20261102_1739.npz'
-DEFAULT_DATA = Path(__file__).resolve().parents[1] /"MD"/ "train_data" / "3D_double_well_adjusted_1e8steps_0e0burn_20261103_1649_4trans.npz"
 
 
 ### high barrier double well
     #DEFAULT_DATA = Path(__file__).resolve().parents[1] /"MD"/ "train_data" / "3D_double_well_adjusted_1e8steps_0e0burn_20261030_1446.npz"
 #DEFAULT_DATA = Path(__file__).resolve().parents[1] /"MD"/ "train_data" / '3D_double_well_adjusted_1e8steps_0e0burn_20261102_0733.npz'
+DEFAULT_DATA = Path(__file__).resolve().parents[1] /"MD"/ "train_data" / "3D_double_well_adjusted_1e8steps_0e0burn_20261103_1649_4trans.npz"
 
 
 
@@ -50,7 +50,10 @@ def main():
         description="Train a joint, condition-based, or AdaLN 3D trajectory model",
     )
     parser.add_argument("--data", type=Path)
-    parser.add_argument("--period", type=float)
+    parser.add_argument(
+        "--period", type=float,
+        help="Override the chain period (defaults to the data archive's box_length)",
+    )
     parser.add_argument("--objective", choices=("joint", "condition", "AdaLN"))
     parser.add_argument("--model", choices=("diffusion", "flow"))
     parser.add_argument(
@@ -80,7 +83,14 @@ def main():
     if args.data is None:
         args.data = DEFAULT_DATA
         print(f"--data is required unless --resume-checkpoint is used. Using default data: {DEFAULT_DATA}")
-    args.period = checkpoint_option(parser, args.period, settings, "period", 32.0)
+    potential_type, barrier_amplitude, barrier_width, well_amplitude = (
+        get_potential_settings(args.data)
+    )
+    archive_period, n_cells = get_chain_geometry(args.data)
+    default_period = archive_period if potential_type == "chain" else 32.0
+    args.period = checkpoint_option(
+        parser, args.period, settings, "period", default_period,
+    )
     
     # MODEL AND TRAINING OPTIONS
     args.objective = checkpoint_option(
@@ -174,12 +184,6 @@ def main():
         initial_positions = initial_positions[trajectory_indices]
     n_trajectories = len(trajectory_indices)
 
-    (
-        potential_type,
-        barrier_amplitude,
-        barrier_width,
-        well_amplitude,
-    ) = get_potential_settings(args.data)
     reference_positions = positions[..., :2].copy()
     if potential_type == "chain":
         reference_positions[..., 0] %= args.period
@@ -292,6 +296,7 @@ def main():
         "generated_samples": args.generated_samples,
         "potential_type": potential_type,
         "period": args.period,
+        "n_cells": n_cells,
         "state_dim": model_state_dim,
         "condition_dim": condition_dim,
         "noise_levels": args.n_levels,
@@ -308,7 +313,7 @@ def main():
         f"{args.data.stem}_{args.model}_{args.objective}_traj{'-'.join(map(str, args.trajectory))}_{total_epochs}epochs_"
         f"{args.max_samples}samples_{sampler_name}_{datetime.now():%Y%m%d_%H%M%S}"
     )
-    output_dir = Path(__file__).resolve().parents[1] / "predictions"
+    output_dir = Path(__file__).resolve().parents[1] / "predictions" / "3D" / f"{potential_type}" / run_name
     checkpoint_path = (
         output_dir / f"{run_name}_checkpoint.pt" if args.save_checkpoint else None
     )
@@ -443,6 +448,7 @@ def main():
         period=args.period,
         well_amplitude=well_amplitude,
         training_positions=reference_positions,
+        n_cells=n_cells,
     )
     plot_training_loss(loss_history, loss_output, validation_history)
     np.savez_compressed(

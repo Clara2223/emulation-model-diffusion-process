@@ -7,7 +7,7 @@ from numba import jit
 import matplotlib.pyplot as plt
 import numpy as np
 
-from .TST_rate import harmonic_tst, well_amplitude_for_rate
+from .TST_rate import well_amplitude_for_rate
 from .plot import plot_simulation
 from .potentials import compute_potential
 
@@ -26,18 +26,26 @@ def main():
                         help="Save x,y (2D) or x,y plus normalized time (3D)")
     parser.add_argument(
         "--potential",
-        choices=("double-well", "double-well-adjusted", "double-well-Hbarrier", "chain"),
+        choices=("double-well", "chain"),
         default="double-well",
     )
     parser.add_argument("--n-trajectories", type=int, default=1, help="Number of independent MD trajectories to simulate")
     parser.add_argument("--n-steps", type=int, default=100_000_000)
     parser.add_argument("--burn-in", type=int, default=50_000)
+    parser.add_argument("--init_pos", type=int, default=-1.0)
     parser.add_argument(
-        "--well-amplitude", type=float,
-        help="Depth of the Gaussian wells for a double-well potential (default: 3).",
+        "--n-cells", type=int, default=8,
+        help="Number of repeated cells in the periodic chain (two wells per cell; default: 8).",
     )
-    parser.add_argument("--target-transitions-half", type=float, default=1.0,
-                        help="Expected TST transitions in the first half of saved MD.")
+    amplitude_options = parser.add_mutually_exclusive_group()
+    amplitude_options.add_argument(
+        "--well-amplitude", type=float,
+        help="Fixed depth of each Gaussian well; defaults to 3 when no target is supplied.",
+    )
+    amplitude_options.add_argument(
+        "--target-transitions-half", type=float,
+        help="Expected TST transitions in the first half of saved MD; estimates the well amplitude.",
+    )
     parser.add_argument("--output-dir", type=Path, default=Path(__file__).parent / "train_data")
     parser.add_argument("--plot-dir", type=Path, default=Path(__file__).parent)
     args = parser.parse_args()
@@ -45,9 +53,11 @@ def main():
         parser.error("--n-steps must be greater than --burn-in")
     if args.n_trajectories < 1:
         parser.error("--n-trajectories must be positive")
+    if args.n_cells < 1:
+        parser.error("--n-cells must be positive")
     if args.well_amplitude is not None and args.well_amplitude <= 0:
         parser.error("--well-amplitude must be positive")
-    if args.target_transitions_half <= 0:
+    if args.target_transitions_half is not None and args.target_transitions_half <= 0:
         parser.error("--target-transitions-half must be positive")
     is_chain = args.potential == "chain"
     
@@ -57,15 +67,10 @@ def main():
     np.random.seed(3)
     dt, mass, gamma, kBT = 0.005, 1.0, 1.0, 0.4
     n_steps, burn_in = args.n_steps, args.burn_in
-    A1, A2, sigma_x, sigma_y = 3.0, 3.0, 0.5, 0.5
+    sigma_x, sigma_y = 0.5, 0.5
     k_confine = k_y_confinement = 0.2
     well_amplitude = 3.0 if args.well_amplitude is None else args.well_amplitude
-    target_transition_rate = None
-    half_production_time = None
-    target_barrier = None
-    if args.potential in {"double-well-adjusted", "double-well-Hbarrier"}:
-        if args.well_amplitude is not None:
-            parser.error("The adjusted double-well solves --well-amplitude from the target rate")
+    if args.target_transitions_half is not None:
         half_production_time = 0.5 * (n_steps - burn_in) * dt
         target_transition_rate = args.target_transitions_half / half_production_time
         tst_parameters = {
@@ -77,16 +82,12 @@ def main():
         well_amplitude = well_amplitude_for_rate(
             target_transition_rate, **tst_parameters,
         )
-        _, target_barrier = harmonic_tst(well_amplitude, **tst_parameters)
-    elif is_chain and args.well_amplitude is not None:
-        parser.error("--well-amplitude applies only to double-well potentials")
-    if not is_chain:
-        A1 = well_amplitude
-        A2 = well_amplitude
-    
-    
-    well_separation, cell_spacing, n_cells = 2.0, 4.0, 8
-    box_length = n_cells * cell_spacing
+    A1 = A2 = well_amplitude
+
+    box_length = 16.0
+    n_cells = args.n_cells
+    cell_spacing = box_length / n_cells
+    well_separation = cell_spacing / 2
     cell_centers = cell_spacing * np.arange(n_cells)
     well_x_centers = (cell_centers[:, None] + [-well_separation / 2, well_separation / 2]).ravel()
     well_amplitudes = np.tile([A1, A2], n_cells)
@@ -121,7 +122,7 @@ def main():
                 -np.sum(wells * dy / sigma_y**2) - k_confine * y)
 
     # Underdamped Langevin dynamics; only the chain wraps periodically in x.
-    position = np.array([(-well_separation / 2 if args.potential == "chain" else -1.0), 0.0])
+    position = np.array([(-well_separation / 2 if args.potential == "chain" else args.init_pos), 0.0])
     velocity = np.zeros(2)
     noise_scale = np.sqrt(2 * gamma * kBT * dt) / mass
     
@@ -135,7 +136,7 @@ def main():
     
     for traj in range(n_trajectories):
         # Init x position
-        start_x = -well_separation / 2 if args.potential == "chain" else -1.0
+        start_x = -well_separation / 2 if args.potential == "chain" else args.init_pos
         position = np.array([start_x, 0.0])
         velocity = np.zeros(2)
         
@@ -177,14 +178,13 @@ def main():
         positions = np.concatenate((positions, normalized_time[..., None]), axis=2)
 
     date = datetime.now().strftime("%Y%m%d_%H%M")
-    potential_name = (
-        "double_well_adjusted"
-        if args.potential in {"double-well-adjusted", "double-well-Hbarrier"}
-        else args.potential.replace("-", "_")
-    )
+    potential_name = args.potential.replace("-", "_")
+    amplitude_label = f"{well_amplitude:.2f}".rstrip("0").rstrip(".").replace(".", "p")
+    parameter_name = f"_{n_cells}cells" if is_chain else ""
 
     data_path = args.output_dir / (
-        f"{args.dimension}D_{potential_name}_{scientific_count(n_steps)}steps_"
+        f"{args.dimension}D_{potential_name}{parameter_name}_wellA{amplitude_label}_"
+        f"{scientific_count(n_steps)}steps_"
         f"{scientific_count(burn_in)}burn_{date}.npz"
     )
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -201,6 +201,8 @@ def main():
         save_stride=SAVE_EVERY,
         potential_type="double-well" if not is_chain else "chain",
         well_amplitude=A1,
+        n_cells=n_cells,
+        box_length=box_length,
     )
     
 

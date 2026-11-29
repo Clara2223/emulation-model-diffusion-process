@@ -10,8 +10,9 @@ from matplotlib.lines import Line2D
 
 from MD.potentials import CHAIN_PERIOD, compute_potential as potential
 #from ..MD.potentials import CHAIN_PERIOD, compute_potential as potential
-from .data import STATE_DIM
+from .data import STATE_DIM, evenly_spaced_indices, get_chain_geometry
 from .model_2D import DEVICE, SIGMA_MIN
+from .prob_distance import prepare_wasserstein_samples, wasserstein_distance
 
 
 LOG_FIELDS = ["timestamp",
@@ -23,6 +24,8 @@ LOG_FIELDS = ["timestamp",
     "sampling_config",
     "histogram_marginal_hellinger",
     "histogram_joint_hellinger",
+    "wasserstein_distance",
+    "wasserstein_method",
     "reference_crossing_rate",
     "generated_crossing_rate",
     "device",
@@ -92,6 +95,7 @@ def calculate_kramers_rate(
     barrier_width=0.25,
     period=CHAIN_PERIOD,
     well_amplitude=3.0,
+    n_cells=8,
 ):
     """Estimate the underdamped barrier-crossing rate for this potential."""
     dx = 1e-4
@@ -101,6 +105,7 @@ def calculate_kramers_rate(
         barrier_width=barrier_width,
         well_amplitude=well_amplitude,
         period=period,
+        n_cells=n_cells,
     )
     well_x = -1.0
     for _ in range(20):
@@ -180,6 +185,92 @@ def histogram_distances(reference, generated, bins=32):
     return float(marginal), joint
 
 
+def plot_wasserstein_distance(
+    validation_data,
+    generated,
+    output_path,
+    show=False,
+    bins=32,
+    x_period=None,
+    method="sliced",
+):
+    """Plot two 2D sample clouds and their marginal distributions."""
+    distance, data_val, data_predict = calculate_wasserstein_comparison(
+        validation_data, generated, x_period=x_period, method=method,
+    )
+    fig = plt.figure(figsize=(7, 7), dpi=160)
+    grid = fig.add_gridspec(
+        2, 2, width_ratios=(4, 1), height_ratios=(1, 4), hspace=0.05, wspace=0.05,
+    )
+    top = fig.add_subplot(grid[0, 0])
+    joint = fig.add_subplot(grid[1, 0], sharex=top)
+    right = fig.add_subplot(grid[1, 1], sharey=joint)
+    fig.add_subplot(grid[0, 1]).axis("off")
+
+    reference_color, generated_color = "tab:blue", "tab:orange"
+    joint.scatter(
+        data_val[:, 0], data_val[:, 1], marker="+", color=reference_color,
+        alpha=0.7, label="Validation",
+    )
+    joint.scatter(
+        data_predict[:, 0], data_predict[:, 1], marker="o",
+        facecolors=generated_color, edgecolors="black", linewidths=0.5,
+        alpha=0.8, label="Generated",
+    )
+    top.hist(data_val[:, 0], bins=bins, density=True, histtype="step", color=reference_color, linestyle="--")
+    top.hist(data_predict[:, 0], bins=bins, density=True, histtype="step", color=generated_color)
+    right.hist(
+        data_val[:, 1], bins=bins, density=True, histtype="step",
+        orientation="horizontal", color=reference_color, linestyle="--",
+    )
+    right.hist(
+        data_predict[:, 1], bins=bins, density=True, histtype="step",
+        orientation="horizontal", color=generated_color,
+    )
+    top.tick_params(labelbottom=False)
+    right.tick_params(labelleft=False)
+    top.set_ylabel("Density")
+    right.set_xlabel("Density")
+    joint.set_xlabel("x")
+    joint.set_ylabel("y")
+    joint.legend(loc="best")
+    fig.suptitle(f"Wasserstein-2 ({method}): {distance:.4f}")
+    fig.savefig(output_path, dpi=160, bbox_inches="tight")
+    if show:
+        plt.show()
+    plt.close(fig)
+    return distance
+
+
+def calculate_wasserstein_comparison(
+    validation_data,
+    generated,
+    x_period=None,
+    method="sliced",
+):
+    data_val, data_predict = prepare_wasserstein_samples(
+        validation_data, generated, x_period=x_period,
+    )
+    distance = wasserstein_distance(data_val, data_predict, method=method)
+    return distance, data_val, data_predict
+
+
+def _plot_wasserstein_panel(ax, validation, generated, distance, method):
+    ax.scatter(
+        validation[:, 0], validation[:, 1], marker="+", color="tab:blue",
+        alpha=0.7, label="Validation",
+    )
+    ax.scatter(
+        generated[:, 0], generated[:, 1], marker="o",
+        facecolors="tab:orange", edgecolors="black", linewidths=0.5,
+        alpha=0.8, label="Generated",
+    )
+    ax.set_xlabel("x")
+    ax.set_ylabel("y")
+    ax.set_title(f"Wasserstein-2 ({method}): {distance:.4f}")
+    ax.legend(loc="best")
+
+
 #log file
 def log_prediction(
     output_path,
@@ -191,6 +282,8 @@ def log_prediction(
     sampling_config="",
     histogram_marginal_hellinger=None,
     histogram_joint_hellinger=None,
+    wasserstein_distance_value=None,
+    wasserstein_method="sliced",
     reference_crossing_rate=None,
     generated_crossing_rate=None,
 ):
@@ -199,6 +292,7 @@ def log_prediction(
     The two histogram distances are in [0, 1], where 0 is identical and 1 is
     maximally different. Marginal distance averages the per-coordinate
     histograms; joint distance compares the full multivariate histogram.
+    Wasserstein-2 is measured in the input sample coordinates.
     """
     output_path = Path(output_path)
     log_path = output_path.parent / "prediction_log.csv"
@@ -217,7 +311,7 @@ def log_prediction(
     known_pngs = {row["png"] for row in existing_rows}
     for png_path in sorted(output_path.parent.glob("*.png")):
         relative_png = png_path.name
-        if relative_png.endswith("_loss.png"):
+        if relative_png.endswith(("_loss.png", "_wasserstein.png")):
             continue
         if relative_png != current_png and relative_png not in known_pngs:
             existing_rows.append(
@@ -231,6 +325,8 @@ def log_prediction(
                     "sampling_config": "",
                     "histogram_marginal_hellinger": "",
                     "histogram_joint_hellinger": "",
+                    "wasserstein_distance": "",
+                    "wasserstein_method": "",
                     "reference_crossing_rate": "",
                     "generated_crossing_rate": "",
                     "device": "",
@@ -261,6 +357,13 @@ def log_prediction(
                     "" if histogram_joint_hellinger is None
                     else f"{histogram_joint_hellinger:.8f}"
                 ),
+                "wasserstein_distance": (
+                    "" if wasserstein_distance_value is None
+                    else f"{wasserstein_distance_value:.8f}"
+                ),
+                "wasserstein_method": (
+                    "" if wasserstein_distance_value is None else wasserstein_method
+                ),
                 "reference_crossing_rate": (
                     "" if reference_crossing_rate is None
                     else f"{reference_crossing_rate:.8f}"
@@ -279,6 +382,8 @@ def log_prediction(
             "between reference and generated sample histograms; 0=identical, 1=maximal.\n"
             "# histogram_joint_hellinger: Hellinger distance between full "
             "multivariate histograms; 0=identical, 1=maximal.\n"
+            "# wasserstein_distance: Wasserstein-2 distance between validation "
+            "and generated samples; method is recorded in wasserstein_method.\n"
             "# crossing_rate: basin-label changes per unit of physical MD time; "
             "defined for trajectory-model runs only.\n"
         )
@@ -353,6 +458,7 @@ def plot_trajectory_comparison(
     late_samples=None,
     late_time=None,
     field_initial_position=None,
+    n_cells=8,
 ):
     reference = np.asarray(reference)
     reference_time = np.asarray(reference_time)
@@ -462,6 +568,7 @@ def plot_trajectory_comparison(
         barrier_width=barrier_width,
         well_amplitude=well_amplitude,
         period=period,
+        n_cells=n_cells,
     )
     generated_plot = generated
     if early_time is None:
@@ -490,6 +597,7 @@ def plot_trajectory_comparison(
         barrier_width=barrier_width,
         well_amplitude=well_amplitude,
         period=period,
+        n_cells=n_cells,
     )
     generated_energy = potential(
         generated_plot[:, 0],
@@ -499,6 +607,7 @@ def plot_trajectory_comparison(
         barrier_width=barrier_width,
         well_amplitude=well_amplitude,
         period=period,
+        n_cells=n_cells,
     )
 
     fig, axes = plt.subplots(3, 3, figsize=(18, 14), dpi=160, constrained_layout=True)
@@ -514,6 +623,7 @@ def plot_trajectory_comparison(
         barrier_width=barrier_width,
         well_amplitude=well_amplitude,
         period=period,
+        n_cells=n_cells,
     )
     # [0, 0] and [0, 1] show generated samples at selected early/late times.
     for ax, samples, sample_time, title in (
@@ -618,6 +728,7 @@ def plot_trajectory_comparison(
         field_time,
         field_initial_position,
         show_quiver_key=False,
+        n_cells=n_cells,
     )
 
     # [2, 2] Same field at a second time, defaulting to the archive midpoint.
@@ -648,6 +759,7 @@ def plot_trajectory_comparison(
         field_time_secondary,
         field_initial_position,
         show_quiver_key=False,
+        n_cells=n_cells,
     )
     shared_field_strength = max(primary_magnitude, secondary_magnitude)
     if shared_field_strength > 0:
@@ -718,6 +830,7 @@ def plot_learned_field(
     training_positions,
     physical_time,
     initial_position,
+    n_cells=8,
 ):
     training_positions = np.asarray(training_positions)
     if training_positions.ndim == 3:
@@ -746,6 +859,7 @@ def plot_learned_field(
         y_max,
         physical_time,
         initial_position,
+        n_cells=n_cells,
     )
     fig.savefig(output, dpi=160)
     plt.close(fig)
@@ -768,6 +882,7 @@ def _plot_conditional_3d_field(
     physical_time,
     initial_position,
     show_quiver_key=True,
+    n_cells=8,
 ):
     x = np.linspace(x_min, x_max, 17)
     y = np.linspace(y_min, y_max, 15)
@@ -780,6 +895,7 @@ def _plot_conditional_3d_field(
         barrier_width=barrier_width,
         well_amplitude=well_amplitude,
         period=period,
+        n_cells=n_cells,
     )
     ax.contourf(X, Y, energy, levels=20, cmap="Greys", alpha=0.55)
     if model is None or model_type not in {"diffusion", "flow"} or field_config is None:
@@ -947,6 +1063,7 @@ def _plot_learned_field(
     well_amplitude,
     x_min,
     x_max,
+    n_cells=8,
 ):
     x = np.linspace(x_min, x_max, 17)
     y = np.linspace(-2.0, 2.0, 15)
@@ -959,6 +1076,7 @@ def _plot_learned_field(
         barrier_width=barrier_width,
         well_amplitude=well_amplitude,
         period=period,
+        n_cells=n_cells,
     )
     ax.contourf(X, Y, energy, levels=20, cmap="Greys", alpha=0.65)
 
@@ -1032,6 +1150,7 @@ def _plot_learned_field(
                 barrier_width=barrier_width,
                 well_amplitude=well_amplitude,
                 period=period,
+                n_cells=n_cells,
             )
             - potential(
                 X - delta, Y, potential_type,
@@ -1039,6 +1158,7 @@ def _plot_learned_field(
                 barrier_width=barrier_width,
                 well_amplitude=well_amplitude,
                 period=period,
+                n_cells=n_cells,
             )
         ) / (2 * delta)
         dV_dy = (
@@ -1048,6 +1168,7 @@ def _plot_learned_field(
                 barrier_width=barrier_width,
                 well_amplitude=well_amplitude,
                 period=period,
+                n_cells=n_cells,
             )
             - potential(
                 X, Y - delta, potential_type,
@@ -1055,6 +1176,7 @@ def _plot_learned_field(
                 barrier_width=barrier_width,
                 well_amplitude=well_amplitude,
                 period=period,
+                n_cells=n_cells,
             )
         ) / (2 * delta)
         analytical_field = np.column_stack((
@@ -1150,7 +1272,7 @@ def _plot_learned_field(
     )
 
 
-def plot_results(
+def plot_results_legacy(
     true_samples,
     generated,
     output_path,
@@ -1166,6 +1288,7 @@ def plot_results(
     std=None,
     md_time=None,
     stop_time=None,
+    n_cells=8,
 ):
     if model_type not in {"diffusion", "flow"}:
         raise ValueError(f"Unsupported model type for plotting: {model_type}")
@@ -1195,6 +1318,7 @@ def plot_results(
         barrier_width=barrier_width,
         well_amplitude=well_amplitude,
         period=period,
+        n_cells=n_cells,
     )
     x_edges = np.linspace(x_min, x_max, 129 if potential_type == "chain" else 71)
     y_edges = np.linspace(-2.0, 2.0, 51)
@@ -1250,6 +1374,7 @@ def plot_results(
             barrier_amplitude=barrier_amplitude, barrier_width=barrier_width,
             well_amplitude=well_amplitude,
             period=period,
+            n_cells=n_cells,
         ),
         bins=40,
         density=True,
@@ -1263,6 +1388,7 @@ def plot_results(
             barrier_amplitude=barrier_amplitude, barrier_width=barrier_width,
             well_amplitude=well_amplitude,
             period=period,
+            n_cells=n_cells,
         ),
         bins=40,
         density=True,
@@ -1296,6 +1422,7 @@ def plot_results(
             barrier_amplitude=barrier_amplitude, barrier_width=barrier_width,
             well_amplitude=well_amplitude,
             period=period,
+            n_cells=n_cells,
         ),
         color="black", lw=2, linestyle="--", label="V(x,0)",
     )
@@ -1311,6 +1438,7 @@ def plot_results(
     _plot_learned_field(
         axes[2, 0], model, model_type, true_samples, mean, std, potential_type,
         barrier_amplitude, barrier_width, period, well_amplitude, x_min, x_max,
+        n_cells=n_cells,
     )
     axes[2, 0].set_title(
         "Learned score field" if model_type == "diffusion" else "Learned velocity field",
@@ -1359,6 +1487,319 @@ def plot_results(
     plt.close(fig)
 
 
+RESULTS_VIEWS = (
+    "summary",
+    "legacy",
+    "training-density",
+    "model-density",
+    "potential-energy",
+    "x-marginal",
+    "learned-field",
+    "trajectory",
+    "wasserstein",
+)
+
+
+def plot_results(
+    true_samples,
+    generated,
+    output_path,
+    model_type="diffusion",
+    potential_type="double-well",
+    barrier_amplitude=0.0,
+    barrier_width=0.25,
+    show=False,
+    period=CHAIN_PERIOD,
+    well_amplitude=3.0,
+    model=None,
+    mean=None,
+    std=None,
+    md_time=None,
+    stop_time=None,
+    n_cells=8,
+    results_view="summary",
+    wasserstein_validation=None,
+    wasserstein_generated=None,
+    wasserstein_distance_value=None,
+    wasserstein_method="sliced",
+):
+    if results_view not in RESULTS_VIEWS:
+        raise ValueError(f"Unsupported results view: {results_view}")
+    if results_view == "legacy":
+        return plot_results_legacy(
+            true_samples,
+            generated,
+            output_path,
+            model_type=model_type,
+            potential_type=potential_type,
+            barrier_amplitude=barrier_amplitude,
+            barrier_width=barrier_width,
+            show=show,
+            period=period,
+            well_amplitude=well_amplitude,
+            model=model,
+            mean=mean,
+            std=std,
+            md_time=md_time,
+            stop_time=stop_time,
+            n_cells=n_cells,
+        )
+
+    panels = (
+        ("potential-energy", "x-marginal", "learned-field", "wasserstein")
+        if results_view == "summary"
+        else (results_view,)
+    )
+    if results_view == "summary":
+        fig, axes = plt.subplots(2, 2, figsize=(14, 11), dpi=160)
+    else:
+        figsize = (8, 8) if results_view == "wasserstein" else (9, 7)
+        fig, axes = plt.subplots(figsize=figsize, dpi=160)
+    axes_by_panel = dict(zip(panels, np.asarray(axes, dtype=object).reshape(-1)))
+
+    true_samples = np.asarray(true_samples)
+    generated = np.asarray(generated)
+    if (
+        true_samples.ndim != 2 or true_samples.shape[1] < 2
+        or generated.ndim != 2 or generated.shape[1] < 2
+        or not len(true_samples) or not len(generated)
+    ):
+        raise ValueError("Plotting requires non-empty 2D reference and generated samples")
+    if model_type not in {"diffusion", "flow"}:
+        raise ValueError(f"Unsupported model type for plotting: {model_type}")
+    if potential_type not in {"double-well", "double-well-Hbarrier", "chain"}:
+        raise ValueError(f"Unsupported potential type for plotting: {potential_type}")
+
+    x_min, x_max = (0.0, period) if potential_type == "chain" else (-3.5, 3.5)
+    x_edges = np.linspace(x_min, x_max, 129 if potential_type == "chain" else 71)
+    y_edges = np.linspace(-2.0, 2.0, 51)
+    needs_density_grid = bool({"training-density", "model-density"} & set(panels))
+    if needs_density_grid:
+        x_centers = (x_edges[:-1] + x_edges[1:]) / 2
+        y_centers = (y_edges[:-1] + y_edges[1:]) / 2
+        X, Y = np.meshgrid(x_centers, y_centers)
+        energy_grid = potential(
+            X,
+            Y,
+            potential_type,
+            barrier_amplitude=barrier_amplitude,
+            barrier_width=barrier_width,
+            well_amplitude=well_amplitude,
+            period=period,
+            n_cells=n_cells,
+        )
+
+    ax = axes_by_panel.get("training-density")
+    if ax is not None:
+        sample_counts, _, _ = np.histogram2d(
+            true_samples[:, 0], true_samples[:, 1], bins=(x_edges, y_edges),
+        )
+        density_plot = ax.pcolormesh(
+            x_edges, y_edges, sample_counts.T,
+            cmap="plasma", shading="auto", alpha=0.8,
+        )
+        fig.colorbar(density_plot, ax=ax, label="MD sample count")
+        ax.contour(X, Y, energy_grid, levels=12, cmap="Greys", alpha=0.7)
+        ax.set_title("Training MD sample density over $V(x,y)$")
+        ax.set_xlabel("x")
+        ax.set_ylabel("y")
+
+    ax = axes_by_panel.get("model-density")
+    if ax is not None:
+        density_x, density_y = np.meshgrid(
+            (x_edges[:-1] + x_edges[1:]) / 2,
+            (y_edges[:-1] + y_edges[1:]) / 2,
+        )
+        ax.contour(X, Y, energy_grid, levels=12, cmap="Greys", alpha=0.25)
+        for samples, label, color, linestyle in (
+            (true_samples, "MD", "tab:blue", "solid"),
+            (generated, model_type.title(), "tab:orange", "dashed"),
+        ):
+            counts, _, _ = np.histogram2d(
+                samples[:, 0], samples[:, 1], bins=(x_edges, y_edges),
+            )
+            density = counts.T / (
+                len(samples) * np.diff(x_edges)[0] * np.diff(y_edges)[0]
+            )
+            peak_density = density.max()
+            if peak_density > 0:
+                ax.contour(
+                    density_x,
+                    density_y,
+                    density,
+                    levels=peak_density * np.array([0.15, 0.35, 0.6]),
+                    colors=[color],
+                    linestyles=linestyle,
+                    linewidths=1.5,
+                )
+        ax.set_xlim(x_edges[[0, -1]])
+        ax.set_ylim(y_edges[[0, -1]])
+        ax.set_title(f"MD vs {model_type.title()} density ({potential_type} potential)")
+        ax.set_xlabel("x")
+        ax.set_ylabel("y")
+        ax.legend(handles=[
+            Line2D([0], [0], color="tab:blue", linestyle="solid", label="MD density"),
+            Line2D(
+                [0], [0], color="tab:orange", linestyle="dashed",
+                label=f"{model_type.title()} density",
+            ),
+        ])
+
+    ax = axes_by_panel.get("potential-energy")
+    if ax is not None:
+        ax.hist(
+            potential(
+                true_samples[:, 0], true_samples[:, 1], potential_type,
+                barrier_amplitude=barrier_amplitude,
+                barrier_width=barrier_width,
+                well_amplitude=well_amplitude,
+                period=period,
+                n_cells=n_cells,
+            ),
+            bins=40,
+            density=True,
+            alpha=0.65,
+            color="tab:blue",
+            label="Training MD",
+        )
+        ax.hist(
+            potential(
+                generated[:, 0], generated[:, 1], potential_type,
+                barrier_amplitude=barrier_amplitude,
+                barrier_width=barrier_width,
+                well_amplitude=well_amplitude,
+                period=period,
+                n_cells=n_cells,
+            ),
+            bins=40,
+            density=True,
+            alpha=0.5,
+            color="tab:orange",
+            label=f"{model_type.title()} predictions",
+        )
+        ax.set_title(f"{potential_type} potential energy")
+        ax.set_xlabel("Potential energy $V(x,y)$")
+        ax.set_ylabel("Probability density")
+        ax.legend()
+
+    ax = axes_by_panel.get("x-marginal")
+    if ax is not None:
+        ax_potential = ax.twinx()
+        x_bins = 128 if potential_type == "chain" else 60
+        ax.hist(
+            true_samples[:, 0], bins=x_bins, range=(x_min, x_max), density=True,
+            color="tab:blue", alpha=0.45, label="MD p(x)",
+        )
+        ax.hist(
+            generated[:, 0], bins=x_bins, range=(x_min, x_max), density=True,
+            color="tab:orange", alpha=0.55, label=f"{model_type.title()} p(x)",
+        )
+        x_line = np.linspace(
+            x_min, x_max, 1000 if potential_type == "chain" else 300,
+        )
+        ax_potential.plot(
+            x_line,
+            potential(
+                x_line, 0.0, potential_type,
+                barrier_amplitude=barrier_amplitude,
+                barrier_width=barrier_width,
+                well_amplitude=well_amplitude,
+                period=period,
+                n_cells=n_cells,
+            ),
+            color="black", lw=2, linestyle="--", label="V(x,0)",
+        )
+        ax.set_title(f"x marginal and {potential_type} potential")
+        ax.set_xlabel("x")
+        ax.set_ylabel("Probability density", color="teal")
+        ax_potential.set_ylabel("Potential energy", color="black")
+        handles, labels = ax.get_legend_handles_labels()
+        potential_handles, potential_labels = ax_potential.get_legend_handles_labels()
+        ax.legend(
+            handles + potential_handles, labels + potential_labels,
+            loc="upper left",
+        )
+        ax.set_xlim(x_min, x_max)
+
+    ax = axes_by_panel.get("learned-field")
+    if ax is not None:
+        _plot_learned_field(
+            ax,
+            model,
+            model_type,
+            true_samples,
+            mean,
+            std,
+            potential_type,
+            barrier_amplitude,
+            barrier_width,
+            period,
+            well_amplitude,
+            x_min,
+            x_max,
+            n_cells=n_cells,
+        )
+        ax.set_title(
+            "Learned score field"
+            if model_type == "diffusion"
+            else "Learned velocity field"
+        )
+        ax.set_xlabel("x")
+        ax.set_ylabel("y")
+        ax.set_xlim(x_min, x_max)
+        ax.set_ylim(-2.0, 2.0)
+
+    ax = axes_by_panel.get("trajectory")
+    if ax is not None:
+        md_time = np.arange(len(true_samples), dtype=float) if md_time is None else np.asarray(md_time)
+        if md_time.ndim != 1 or len(md_time) != len(true_samples):
+            raise ValueError("md_time must match the training reference samples")
+        if not np.isfinite(md_time).all() or np.any(np.diff(md_time) < 0):
+            raise ValueError("md_time must contain finite, ordered times")
+        stop_time = float(md_time[-1]) if stop_time is None else stop_time
+        if not np.isfinite(stop_time) or stop_time < md_time[0] or stop_time > md_time[-1]:
+            raise ValueError(
+                f"stop_time must be between {md_time[0]:g} and {md_time[-1]:g}"
+            )
+        mask = md_time <= stop_time
+        stride = max(1, (int(mask.sum()) + 199_999) // 200_000)
+        ax.plot(
+            md_time[mask][::stride], true_samples[mask, 0][::stride],
+            label="Training MD x(t)", color="indigo", alpha=0.85, linewidth=0.8,
+        )
+        ax.plot(
+            md_time[mask][::stride], true_samples[mask, 1][::stride],
+            label="Training MD y(t)", color="mediumseagreen", alpha=0.75,
+            linewidth=0.8,
+        )
+        ax.set_title("Training trajectory")
+        ax.set_xlabel("Physical MD time")
+        ax.set_ylabel("Position")
+        ax.legend(loc="upper right")
+
+    ax = axes_by_panel.get("wasserstein")
+    if ax is not None:
+        if (
+            wasserstein_validation is None
+            or wasserstein_generated is None
+            or wasserstein_distance_value is None
+        ):
+            raise ValueError("The Wasserstein panel requires prepared validation samples")
+        _plot_wasserstein_panel(
+            ax,
+            wasserstein_validation,
+            wasserstein_generated,
+            wasserstein_distance_value,
+            wasserstein_method,
+        )
+
+    fig.tight_layout()
+    fig.savefig(output_path, dpi=160)
+    if show:
+        plt.show()
+    plt.close(fig)
+
+
 def plot_checkpoint(
     checkpoint_path,
     plot="loss",
@@ -1371,6 +1812,10 @@ def plot_checkpoint(
     early_time=None,
     late_time=None,
     time_slice_samples=1000,
+    resample=False,
+    generated_samples=None,
+    results_view="summary",
+    wasserstein_method="sliced",
 ):
     from .checkpoint import (
         checkpoint_settings,
@@ -1409,10 +1854,21 @@ def plot_checkpoint(
     )
     generated_path = output_dir / f"{run_name}_generated.npz"
     objective = settings.get("objective")
+    if generated_samples is not None and generated_samples < 1:
+        raise ValueError("generated_samples must be positive")
     if plot == "field" and objective is None:
         raise ValueError("--plot field is only available for 3D checkpoints")
+    if objective is not None and results_view != "summary":
+        raise ValueError("--results-view only applies to 2D results figures")
+    if (
+        objective is None
+        and stop_time is not None
+        and results_view not in {"legacy", "trajectory"}
+    ):
+        raise ValueError(
+            "--stop-time requires --results-view trajectory or legacy for 2D checkpoints"
+        )
     if objective is not None:
-        from .data import evenly_spaced_indices
         from .model_3D import (
             Diffusion3D,
             Flow3D,
@@ -1503,7 +1959,12 @@ def plot_checkpoint(
             barrier_width,
             well_amplitude,
         ) = get_potential_settings(data_path)
-        period = settings.get("period", CHAIN_PERIOD)
+        archive_period, archive_n_cells = get_chain_geometry(data_path)
+        period = settings.get(
+            "period",
+            archive_period if potential_type == "chain" else CHAIN_PERIOD,
+        )
+        n_cells = settings.get("n_cells", archive_n_cells)
         early_time = float(times[0]) if early_time is None else float(early_time)
         late_time = float(times[-1]) if late_time is None else float(late_time)
         for label, selected_time in (
@@ -1549,10 +2010,11 @@ def plot_checkpoint(
                 positions[..., :2],
                 selected_field_time,
                 field_initial_position,
+                n_cells=n_cells,
             )
             print(f"Learned field plot saved to {field_output}")
             return
-        if generated_path.exists():
+        if generated_path.exists() and not resample:
             with np.load(generated_path) as data:
                 generated = data["generated"]
                 generated_time = data["generated_time"]
@@ -1563,7 +2025,9 @@ def plot_checkpoint(
                         f"but checkpoint uses {objective}"
                     )
         else:
-            sample_count = int(settings.get("generated_samples", 1_000))
+            sample_count = int(
+                generated_samples or settings.get("generated_samples", 1_000)
+            )
 
             if is_conditional:
                 if initial_positions is None:
@@ -1741,6 +2205,7 @@ def plot_checkpoint(
             late_samples=late_samples,
             late_time=late_time,
             field_initial_position=field_initial_position,
+            n_cells=n_cells,
         )
     else:
         from .data import get_potential_settings, load_equilibrium_bundle
@@ -1754,7 +2219,8 @@ def plot_checkpoint(
         model.load_state_dict(checkpoint["model_state_dict"])
         mean = torch.as_tensor(settings["mean"], dtype=torch.float32, device=DEVICE)
         std = torch.as_tensor(settings["std"], dtype=torch.float32, device=DEVICE)
-        if generated_path.exists():
+        using_saved_samples = generated_path.exists() and not resample
+        if using_saved_samples:
             with np.load(generated_path) as data:
                 generated = data["generated"]
         elif model_name == "diffusion":
@@ -1762,7 +2228,7 @@ def plot_checkpoint(
                 model,
                 mean,
                 std,
-                n_samples=settings.get("generated_samples", 1_000),
+                n_samples=generated_samples or settings.get("generated_samples", 1_000),
                 n_levels=settings.get("noise_levels", 12),
                 steps_per_level=settings.get("steps_per_level", 50),
             )
@@ -1771,11 +2237,11 @@ def plot_checkpoint(
                 model,
                 mean,
                 std,
-                n_samples=settings.get("generated_samples", 1_000),
+                n_samples=generated_samples or settings.get("generated_samples", 1_000),
                 ode_steps=settings.get("ode_steps", 50),
             )
 
-        true_samples, _, _, _ = load_equilibrium_bundle(
+        _, true_samples, _, _ = load_equilibrium_bundle(
             data_path,
             settings.get("max_samples", 100_000),
             settings.get("diffusion_frames", 500_000),
@@ -1787,10 +2253,43 @@ def plot_checkpoint(
         potential_type, barrier_amplitude, barrier_width, well_amplitude = (
             get_potential_settings(data_path)
         )
-        period = settings.get("period", CHAIN_PERIOD)
+        archive_period, archive_n_cells = get_chain_geometry(data_path)
+        period = settings.get(
+            "period",
+            archive_period if potential_type == "chain" else CHAIN_PERIOD,
+        )
+        n_cells = settings.get("n_cells", archive_n_cells)
         if potential_type == "chain":
             true_samples[:, 0] %= period
-            generated[:, 0] %= period
+            if using_saved_samples:
+                generated[:, 0] %= period
+            else:
+                generated[:, 0] = np.mod(generated[:, 0], 1.0) * period
+        holdout_fraction = settings.get("holdout_fraction")
+        if holdout_fraction is None:
+            holdout_fraction = 0.1
+        if not 0 < holdout_fraction < 1:
+            raise ValueError("Checkpoint holdout_fraction must be between 0 and 1")
+        holdout_count = max(1, int(round(len(true_samples) * holdout_fraction)))
+        holdout_indices = evenly_spaced_indices(len(true_samples), holdout_count)
+        validation_data = true_samples[holdout_indices].copy()
+        if potential_type == "chain":
+            validation_data[:, 0] = (
+                np.remainder(validation_data[:, 0], period) / period
+            )
+        wasserstein_validation = wasserstein_generated = None
+        wasserstein_distance_value = None
+        if results_view in {"summary", "wasserstein"}:
+            (
+                wasserstein_distance_value,
+                wasserstein_validation,
+                wasserstein_generated,
+            ) = calculate_wasserstein_comparison(
+                validation_data,
+                generated,
+                x_period=period if potential_type == "chain" else None,
+                method=wasserstein_method,
+            )
         result_output = output_dir / f"{run_name}_samples.png"
         plot_results(
             true_samples,
@@ -1807,8 +2306,14 @@ def plot_checkpoint(
             std=std,
             md_time=training_md_time,
             stop_time=stop_time,
+            n_cells=n_cells,
+            results_view=results_view,
+            wasserstein_validation=wasserstein_validation,
+            wasserstein_generated=wasserstein_generated,
+            wasserstein_distance_value=wasserstein_distance_value,
+            wasserstein_method=wasserstein_method,
         )
-        if not generated_path.exists():
+        if resample or not generated_path.exists():
             np.savez_compressed(generated_path, generated=generated)
     print(f"Prediction plot saved to {result_output}")
 
@@ -1821,6 +2326,18 @@ def main():
         choices=("loss", "results", "both", "field"),
         default="loss",
         help="Plot loss, full results, both, or only the 3D learned field",
+    )
+    parser.add_argument(
+        "--results-view",
+        choices=RESULTS_VIEWS,
+        default="summary",
+        help="Choose the 2x2 results figure, a legacy layout, or one full-size panel.",
+    )
+    parser.add_argument(
+        "--wasserstein-method",
+        choices=("exact", "sinkhorn", "sliced"),
+        default="sliced",
+        help="Wasserstein metric used in the results figure.",
     )
     parser.add_argument(
         "--loss-curves",
@@ -1867,12 +2384,24 @@ def main():
         help="Number of first MD trajectories to include in the time-colored x-y panel (default: 1)",
     )
     parser.add_argument(
+        "--resample",
+        action="store_true",
+        help="Generate fresh samples from the checkpoint instead of reusing its saved samples.",
+    )
+    parser.add_argument(
+        "--generated-samples",
+        type=int,
+        help="Number of fresh checkpoint samples; requires --resample.",
+    )
+    parser.add_argument(
         "--zoom", action="store_true",
         help="Open the loss plot interactively so it can be zoomed (default: save PNG only)",
     )
     args = parser.parse_args()
     if args.zoom and args.plot not in {"loss", "both"}:
         parser.error("--zoom requires --plot loss or --plot both")
+    if args.results_view != "summary" and args.plot not in {"results", "both"}:
+        parser.error("--results-view requires --plot results or --plot both")
     if args.stop_time is not None and args.plot in {"loss", "field"}:
         parser.error("--stop-time requires --plot results or --plot both")
     if args.field_time is not None and args.plot not in {"results", "both", "field"}:
@@ -1890,6 +2419,12 @@ def main():
         parser.error("--trajectory-count must be at least 1")
     if args.trajectory_count != 1 and args.plot == "loss":
         parser.error("--trajectory-count requires --plot results or --plot both")
+    if args.resample and args.plot not in {"results", "both"}:
+        parser.error("--resample requires --plot results or --plot both")
+    if args.generated_samples is not None and not args.resample:
+        parser.error("--generated-samples requires --resample")
+    if args.generated_samples is not None and args.generated_samples < 1:
+        parser.error("--generated-samples must be positive")
     plot_checkpoint(
         args.checkpoint,
         args.plot,
@@ -1902,6 +2437,10 @@ def main():
         args.early_time,
         args.late_time,
         args.time_slice_samples,
+        args.resample,
+        args.generated_samples,
+        args.results_view,
+        args.wasserstein_method,
     )
 
 
