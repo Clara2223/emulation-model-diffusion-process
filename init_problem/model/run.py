@@ -55,9 +55,11 @@ fine_tuning_trans10_pos1= Path(__file__).resolve().parents[1] /"MD"/ "train_data
     #fine_tuning_trans11_pos1= Path(__file__).resolve().parents[1] /"MD"/ "train_data" / ".npz"
 fine_tuning_trans4_pos1= Path(__file__).resolve().parents[1] /"MD"/ "train_data" / "3D_double_well_adjusted_1e8steps_5e4burn_20261119_1040_4trans.npz"
     #fine_tuning_amp3_pos1= Path(__file__).resolve().parents[1] /"MD"/ "train_data" / "3D_double_well_1e8steps_5e4burn_20261021_2056.npz"
-
 #DEFAULT_DATA = Path(__file__).resolve().parents[1] /"MD"/ "train_data" / "3D_double_well_1e8steps_0e0burn_20261101_2142.npz"
-DEFAULT_DATA = Path(__file__).resolve().parents[1] /"MD"/ "train_data" / "3D_double_well_20261119_1350.npz"
+
+#DEFAULT_DATA = Path(__file__).resolve().parents[1] /"MD"/ "train_data" / "3D_double_well_20261119_1350.npz"
+# the data used for the initial checkpoint i.e. not the transferability system
+DEFAULT_DATA = "/work3/s214471/thesis/MD_data/3D_double_well_20261119_1350_trans3219.npz"
 
 
 #### chain of wells
