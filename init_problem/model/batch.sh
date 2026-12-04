@@ -1,7 +1,7 @@
 #!/bin/bash
 #BSUB -q gpuv100
-#BSUB -J "Transfer[1-10]%4"
-#BSUB -n 6
+#BSUB -J "Transfer[1-10]%6"
+#BSUB -n 4
 #BSUB -R "span[hosts=1]"
 #BSUB -R "rusage[mem=8GB]"
 #BSUB -gpu "num=1:mode=exclusive_process"
@@ -20,10 +20,10 @@ BASE_CHECKPOINT="/work3/s214471/thesis/predictions/base/diffusion/100epochs_9000
 MODEL="diffusion"  
 RESUME_DIR="/work3/$USER/thesis/init_problem/predictions/finetuning/$MODEL/map_coarse_20261204"
 
-#array job eftersrpøger 6 gpu'er
-export OMP_NUM_THREADS=6
+#array job eftersrpøger 4 gpu'er
+export OMP_NUM_THREADS=4
 #begræns cpu tråde til det tal
-export MKL_NUM_THREADS=6
+export MKL_NUM_THREADS=4
 # undgå ekstra tråde i OpenBLAS (måske problemer med parallelisering/ over-prallelisering))
 export OPENBLAS_NUM_THREADS=1
 #der er 60 jobs i alt, men vi vil gerne have 10 forskellige jobs kørende på samme tid, så vi sætter task-count til 10
