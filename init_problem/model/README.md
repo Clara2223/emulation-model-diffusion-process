@@ -152,10 +152,10 @@ checkpoint are loaded once, then each run is trained and evaluated in-process.
 `md_time` and the Einstein, Kramers, and histogram-distance diagnostics are
 skipped because sweeps do not plot or log them. Checkpoints are not saved unless
 `--save-checkpoints` is passed; when enabled, the checkpoint paths are recorded
-in the results CSV for later resampling. The results CSV is flushed after each
-completed run, and the summary CSV/trend figure are refreshed as results arrive.
-`sweep_status.json` tracks the active run, elapsed time, and estimated time
-remaining; it is refreshed about every 30 seconds between training epochs. The
+in the results CSV for later resampling. Standard sweeps flush results after
+each run. Maps batch CSV flushes and status updates (10 runs or 10 minutes) and
+generate the summary/figure once, avoiding per-run plot I/O. `sweep_status.json`
+tracks the active run, elapsed time, and estimated time remaining. The
 sweep prints its folder and status file path at startup. Flow-model sweeps use
 the parallel `predictions/finetuning/flow/` folder.
 
@@ -178,6 +178,46 @@ Resume checks the saved configuration so settings cannot silently change.
 For older sweep folders created before `sweep_config.json` was added, pass
 `--adopt-legacy-results` only after confirming the original sweep arguments
 match; those older runs cannot be checked against a saved manifest.
+
+For a full factorial map across sample count, epochs, and frozen layers, add
+`--mapping` to `model.sweep`. It saves a 3D scatter colored by mean
+Wasserstein-2 distance. Configure the grid with `--sample-min`, `--sample-max`,
+`--sample-points`, `--epoch-values`, and `--freeze-levels`. The defaults plan
+900 runs; use `--dry-run` to inspect the plan.
+
+On a local machine, `--workers N` runs N independent processes, then merges
+their results and creates the plot once. Keep N within available RAM and GPU
+capacity:
+
+```bash
+python -m model.sweep --mapping --workers 4 \
+  --data MD/train_data/path_to_finetuning_data.npz \
+  --base-checkpoint predictions/path_to_base_checkpoint.pt
+```
+
+On SLURM, use an array; each task gets a strided share of the run grid and
+writes its own result shard. This example uses 100 tasks (about 9 runs per
+task) and limits the cluster to 32 simultaneous jobs:
+
+```bash
+#SBATCH --array=0-99%32
+#SBATCH --gres=gpu:1
+#slurm: 1 gpu per task
+cd init_problem
+python -m model.sweep --mapping \
+  --data MD/train_data/path_to_finetuning_data.npz \
+  --base-checkpoint predictions/path_to_base_checkpoint.pt \
+  --resume-dir /shared/scratch/my-map
+```
+
+Adjust the array range to the planned task count (or pass `--task-count` and
+`--task-index` explicitly). After every task succeeds, merge and plot once:
+
+```bash
+python -m model.sweep --mapping --merge --resume-dir /shared/scratch/my-map
+```
+
+For resume, rerun with the same worker/task count and output directory.
 
 To draw fresh samples later from a sweep checkpoint, first run the sweep with
 `--save-checkpoints`, then from `init_problem` run:

@@ -1,9 +1,13 @@
 import argparse
 import csv
 import json
+import os
+import subprocess
+import sys
 import time
 from collections import defaultdict
 from datetime import datetime, timedelta
+from itertools import product
 from pathlib import Path
 
 import matplotlib
@@ -26,6 +30,7 @@ RESULT_COLUMNS = [
     "sweep", "parameter", "value", "repeat", "seed", "frozen_hidden_layers",
     "max_samples", "epochs", "wasserstein_distance", "wasserstein_method", "checkpoint",
 ]
+
 def _sample_counts(minimum, maximum, count, scale):
     if minimum < 2 or maximum < minimum or count < 2:
         raise ValueError("Need minimum >= 2, maximum >= minimum, and count >= 2")
@@ -37,8 +42,41 @@ def _sample_counts(minimum, maximum, count, scale):
         raise ValueError("Sample range is too narrow to produce distinct counts")
     return counts.tolist()
 
+#log files
+def _summarize(rows, directory, mapping=False):
+    if mapping:
+        groups = defaultdict(list)
+        for row in rows:
+            key = tuple(
+                int(row[key]) for key in ("max_samples", "epochs", "frozen_hidden_layers")
+            )
+            groups[key].append(float(row["wasserstein_distance"]))
+        summary = [
+            {
+                "max_samples": samples, "epochs": epochs, "frozen_hidden_layers": frozen,
+                "repeats": len(values), "mean_wasserstein": float(np.mean(values)),
+            }
+            for (samples, epochs, frozen), values in sorted(groups.items())
+        ]
+        with (directory / "sweep_map_summary.csv").open("w", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=summary[0])
+            writer.writeheader()
+            writer.writerows(summary)
 
-def _summarize(rows, directory):
+        figure = plt.figure(figsize=(8, 6), constrained_layout=True)
+        axis = figure.add_subplot(111, projection="3d")
+        points = axis.scatter(
+            [row["max_samples"] for row in summary],
+            [row["epochs"] for row in summary],
+            [row["frozen_hidden_layers"] for row in summary],
+            c=[row["mean_wasserstein"] for row in summary], cmap="viridis",
+        )
+        axis.set(xlabel="Training samples", ylabel="Epochs", zlabel="Frozen hidden layers")
+        figure.colorbar(points, ax=axis, label="Mean Wasserstein-2 distance", shrink=0.7)
+        figure.savefig(directory / "sweep_map.png", dpi=180)
+        plt.close(figure)
+        return
+
     groups = defaultdict(list)
     for row in rows:
         groups[row["sweep"], int(row["value"])].append(float(row["wasserstein_distance"]))
@@ -76,7 +114,7 @@ def _summarize(rows, directory):
 
 
 def _write_json(path, value):
-    temporary = path.with_name(f".{path.name}.tmp")
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     temporary.write_text(json.dumps(value, indent=2) + "\n")
     temporary.replace(path)
 
@@ -95,18 +133,97 @@ def _row_key(row):
     return row["sweep"], int(row["value"]), int(row["repeat"])
 
 
-def _config(args, model):
-    ignored = {"output_dir", "resume_dir", "adopt_legacy_results", "dry_run"}
+def _config(args, model, mapping=False):
+    ignored = {
+        "output_dir", "resume_dir", "adopt_legacy_results", "dry_run",
+        "mapping", "merge", "task_index", "task_count", "workers",
+    }
     config = {
         key: str(value) if isinstance(value, Path) else value
         for key, value in vars(args).items()
         if key not in ignored
     }
     config["model"] = model
+    if mapping:
+        config["mapping"] = "full_factorial"
+        config["task_count"] = args.task_count
     return config
 
 
-def _planned_runs(args, sample_counts):
+def _merge_map(directory):
+    config_path = directory / "sweep_map_config.json"
+    if not config_path.is_file():
+        raise ValueError(f"No task results found in {directory}")
+    config = json.loads(config_path.read_text())
+    expected = (
+        len(_sample_counts(config["sample_min"], config["sample_max"],
+                           config["sample_points"], config["sample_scale"]))
+        * len(config["epoch_values"]) * len(config["freeze_levels"]) * config["repeats"]
+    )
+    paths = sorted(directory.glob("sweep_map_results_task_*.csv"))
+    rows = [row for path in paths for row in _read_rows(path)]
+    keys = {
+        tuple(int(row[field]) for field in ("frozen_hidden_layers", "max_samples", "epochs", "repeat"))
+        for row in rows
+    }
+    if len(paths) != int(config["task_count"]) or len(keys) != expected:
+        raise ValueError(f"Incomplete or duplicate map results: expected {expected} unique runs")
+    rows.sort(key=lambda row: tuple(int(row[field]) for field in (
+        "frozen_hidden_layers", "max_samples", "epochs", "repeat",
+    )))
+    with (directory / "sweep_map_results.csv").open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=RESULT_COLUMNS)
+        writer.writeheader()
+        writer.writerows(rows)
+    _summarize(rows, directory, mapping=True)
+    print(f"Merged {len(rows)} runs in {directory}")
+
+
+def _launch_local_workers(argv, args, model):
+    devices = os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",")
+    if not devices[0]:
+        devices = [str(index) for index in range(torch.cuda.device_count())]
+    if torch.cuda.is_available() and args.workers > len(devices):
+        raise ValueError("On a CUDA host, --workers cannot exceed the visible GPU count")
+    directory = args.resume_dir.expanduser().resolve() if args.resume_dir else (
+        args.output_dir.expanduser().resolve() / model
+        / f"map_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
+    )
+    directory.mkdir(parents=True, exist_ok=args.resume_dir is not None)
+    processes = []
+    for index in range(args.workers):
+        command = [
+            sys.executable, "-m", f"{__package__}.sweep", *argv,
+            "--workers", "1", "--task-index", str(index),
+            "--task-count", str(args.workers), "--resume-dir", str(directory),
+        ]
+        environment = os.environ.copy()
+        environment.update(OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
+        if torch.cuda.is_available():
+            # Give each local worker one visible CUDA device.
+            environment["CUDA_VISIBLE_DEVICES"] = devices[index]
+        processes.append(subprocess.Popen(command, env=environment))
+    failures = [index for index, process in enumerate(processes) if process.wait()]
+    if failures:
+        raise RuntimeError(f"Local map workers failed: {failures}")
+    _merge_map(directory)
+
+
+def _planned_runs(args, sample_counts, mapping=False):
+    if mapping:
+        for frozen, samples, epochs, repeat in product(
+            args.freeze_levels, sample_counts, args.epoch_values,
+            range(1, args.repeats + 1),
+        ):
+            yield "map", "combination", 0, repeat, {
+                "frozen_hidden_layers": int(frozen),
+                "max_samples": int(samples),
+                "epochs": int(epochs),
+            }
+        return
+
+
+    #non-full map has control values for each of the 3 sweeps
     controls = {
         "frozen_hidden_layers": args.control_freeze,
         "max_samples": args.control_samples,
@@ -125,6 +242,7 @@ def _planned_runs(args, sample_counts):
                 yield name, parameter, int(value), repeat, settings
 
 
+#input arguments for the training and evaluation run
 def _arguments(args, model, directory, settings, tag, seed):
     options = {
         "--data": args.data, "--finetune-checkpoint": args.base_checkpoint,
@@ -143,19 +261,35 @@ def _arguments(args, model, directory, settings, tag, seed):
     return arguments
 
 
-def _parser():
-    parser = argparse.ArgumentParser(description="Run resumable fine-tuning sweeps.")
-    parser.add_argument("--data", type=Path, required=True)
-    parser.add_argument("--base-checkpoint", type=Path, required=True)
+# parsing command line argument for the sweep script, with a separate parser for the mapping mode
+def _parser(mapping=False):
+    parser = argparse.ArgumentParser(
+        description="Run a resumable full-factorial fine-tuning map."
+        if mapping else "Run resumable fine-tuning sweeps."
+    )
+    parser.add_argument("--mapping", action="store_true", help="Run the full-factorial map.")
+    parser.add_argument("--data", type=Path)
+    parser.add_argument("--base-checkpoint", type=Path)
     parser.add_argument("--sample-min", type=int, default=10_000)
     parser.add_argument("--sample-max", type=int, default=100_000)
     parser.add_argument("--sample-points", type=int, default=10)
     parser.add_argument("--sample-scale", choices=("linear", "log"), default="linear")
     parser.add_argument("--epoch-values", nargs="+", type=int, default=list(range(25, 251, 25)))
     parser.add_argument("--freeze-levels", nargs="+", type=int, default=[0, 1, 2])
-    parser.add_argument("--control-samples", type=int, default=100_000)
-    parser.add_argument("--control-epochs", type=int, default=100)
-    parser.add_argument("--control-freeze", type=int, default=0)
+    if not mapping:
+        parser.add_argument("--control-samples", type=int, default=100_000)
+        parser.add_argument("--control-epochs", type=int, default=100)
+        parser.add_argument("--control-freeze", type=int, default=0)
+    else:
+        parser.add_argument("--workers", type=int, default=1, help="Local parallel workers.")
+        # slurm: 1 gpu per task
+        parser.add_argument("--task-index", type=int, default=int(os.environ.get(
+            "SLURM_ARRAY_TASK_ID", "0",
+        )))
+        parser.add_argument("--task-count", type=int, default=int(os.environ.get(
+            "SLURM_ARRAY_TASK_COUNT", "1",
+        )))
+        parser.add_argument("--merge", action="store_true", help="Merge completed array-task results.")
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--holdout-fraction", type=float, default=0.0001)  #of base data i.e. 1e7, so this correspond to 1e3
     parser.add_argument("--trajectory", type=int, default=1)
@@ -178,21 +312,47 @@ def _parser():
     return parser
 
 
-def main():
-    parser = _parser()
-    args = parser.parse_args()
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    selector = argparse.ArgumentParser(add_help=False)
+    selector.add_argument("--mapping", action="store_true")
+    mapping = selector.parse_known_args(argv)[0].mapping
+    parser = _parser(mapping)
+    args = parser.parse_args(argv)
+    if mapping and args.merge:
+        if args.resume_dir is None:
+            parser.error("--merge requires --resume-dir")
+        try:
+            _merge_map(args.resume_dir.expanduser().resolve())
+        except ValueError as error:
+            parser.error(str(error))
+        return
     if args.adopt_legacy_results and args.resume_dir is None:
         parser.error("--adopt-legacy-results requires --resume-dir")
 
+    if args.data is None or args.base_checkpoint is None:
+        parser.error("--data and --base-checkpoint are required")
     args.data = args.data.expanduser().resolve()
     args.base_checkpoint = args.base_checkpoint.expanduser().resolve()
     if not args.data.is_file() or not args.base_checkpoint.is_file():
         parser.error("Training data and base checkpoint must exist")
-    if (
-        args.repeats < 1 or args.control_samples < 2 or args.control_epochs < 1
+    if args.repeats < 1 or (not mapping and (
+        args.control_samples < 2 or args.control_epochs < 1
         or args.control_freeze not in (0, 1, 2)
+    )):
+        parser.error(
+            "Repeat count must be positive." if mapping
+            else "Repeat, control sample/epoch, or freeze settings are invalid"
+        )
+    if mapping and (
+        args.workers < 1 or args.task_count < 1
+        or not 0 <= args.task_index < args.task_count
     ):
-        parser.error("Repeat, control sample/epoch, or freeze settings are invalid")
+        parser.error("--workers/task-count must be positive and task-index in range")
+    if mapping and args.workers > 1 and args.task_count > 1:
+        parser.error("Use --workers locally or a scheduler task array, not both")
+    if mapping and args.task_count > 1 and args.resume_dir is None:
+        parser.error("Parallel task shards require a shared --resume-dir")
     if (
         not args.freeze_levels or len(set(args.freeze_levels)) != len(args.freeze_levels)
         or any(level not in (0, 1, 2) for level in args.freeze_levels)
@@ -224,9 +384,23 @@ def main():
     if model not in {"diffusion", "flow"} or base_settings.get("objective") is not None:
         parser.error("Base checkpoint must identify a supported 2D model")
 
+    runs = list(_planned_runs(args, sample_counts, mapping))
+    planned_total = len(runs)
+    if mapping and args.task_count > planned_total:
+        parser.error("--task-count cannot exceed the number of planned runs")
+    if mapping and args.workers > 1 and not args.dry_run:
+        try:
+            print(f"Launching {args.workers} local workers for {planned_total} runs.", flush=True)
+            _launch_local_workers(argv, args, model)
+        except ValueError as error:
+            parser.error(str(error))
+        return
+    if mapping and args.task_count > 1:
+        runs = runs[args.task_index::args.task_count]
+
     data_bundle = load_equilibrium_bundle(
         args.data,
-        max(args.control_samples, args.sample_max),
+        args.sample_max if mapping else max(args.control_samples, args.sample_max),
         diffusion_frames=0,
         trajectory=args.trajectory,
         include_diffusion=False,
@@ -236,7 +410,8 @@ def main():
         parser.error("Data must contain 2D positions for the requested trajectory")
     available = len(true_samples)
     holdout = max(1, round(available * args.holdout_fraction))
-    if max(args.control_samples, args.sample_max) > available - holdout:
+    required_samples = args.sample_max if mapping else max(args.control_samples, args.sample_max)
+    if required_samples > available - holdout:
         parser.error("A requested training sample count exceeds data remaining after holdout")
     holdout_indices = evenly_spaced_indices(available, holdout)
     training_mask = np.ones(available, dtype=bool)
@@ -250,14 +425,15 @@ def main():
         ) / args.period
     prepared_holdout = training_pool, validation_data
 
-    runs = list(_planned_runs(args, sample_counts))
     total = len(runs)
     output_parent = args.output_dir.expanduser().resolve() / model
     print(
-        f"Planned {total} runs: {len(args.freeze_levels)} freeze levels, "
+        f"Planned {planned_total} runs: {len(args.freeze_levels)} freeze levels, "
         f"{len(sample_counts)} sample counts, {len(args.epoch_values)} epoch counts, "
         f"{args.repeats} repeats each."
     )
+    if mapping and args.task_count > 1:
+        print(f"Task {args.task_index + 1}/{args.task_count} assigned {total} runs.")
     if potential == "chain":
         print(f"Chain geometry: period={args.period:g}, cells={n_cells}")
     if args.dry_run:
@@ -271,27 +447,36 @@ def main():
         print(f"Output folder: {output}")
         return
 
-    sweep_dir = (
-        args.resume_dir.expanduser().resolve()
-        if args.resume_dir else output_parent / datetime.now().strftime("%Y%m%d_%H%M%S")
+    run_stamp = datetime.now().strftime(
+        "%Y%m%d_%H%M%S_%f" if mapping else "%Y%m%d_%H%M%S",
     )
-    if args.resume_dir and (not sweep_dir.is_dir() or sweep_dir.parent.name != model):
+    sweep_dir = args.resume_dir.expanduser().resolve() if args.resume_dir else output_parent / (
+        f"map_{run_stamp}" if mapping else run_stamp
+    )
+    if args.resume_dir and mapping:
+        sweep_dir.mkdir(parents=True, exist_ok=True)
+    elif args.resume_dir and (not sweep_dir.is_dir() or sweep_dir.parent.name != model):
         parser.error(f"Invalid {model} sweep folder: {sweep_dir}")
-    if not args.resume_dir:
+    elif not args.resume_dir:
         sweep_dir.mkdir(parents=True, exist_ok=False)
 
     checkpoint_dir = sweep_dir / "checkpoints"
     if args.save_checkpoints:
         checkpoint_dir.mkdir(parents=True, exist_ok=True)
-    results_path = sweep_dir / "sweep_results.csv"
-    config_path = sweep_dir / "sweep_config.json"
-    status_path = sweep_dir / "sweep_status.json"
+    prefix = "sweep_map" if mapping else "sweep"
+    suffix = f"_task_{args.task_index:04d}" if mapping and args.task_count > 1 else ""
+    results_path = sweep_dir / f"{prefix}_results{suffix}.csv"
+    config_path = sweep_dir / f"{prefix}_config.json"
+    status_path = sweep_dir / f"{prefix}_status{suffix}.json"
+    columns = RESULT_COLUMNS
     rows = _read_rows(results_path) if args.resume_dir else []
-    config = _config(args, model)
+    config = _config(args, model, mapping)
     if config_path.is_file():
         saved_config = json.loads(config_path.read_text())
         if "save_checkpoints" not in saved_config:
             saved_config["save_checkpoints"] = True
+        if mapping and "task_count" not in saved_config:
+            saved_config["task_count"] = 1
         if saved_config != config:
             parser.error("Sweep settings differ from the saved configuration")
         if saved_config != json.loads(config_path.read_text()):
@@ -301,15 +486,21 @@ def main():
     else:
         _write_json(config_path, config)
 
-    completed_keys = {_row_key(row) for row in rows}
+    completed_keys = {
+        tuple(int(row[key]) for key in ("frozen_hidden_layers", "max_samples", "epochs", "repeat"))
+        if mapping else _row_key(row)
+        for row in rows
+    }
     completed = len(completed_keys)
     previous = json.loads(status_path.read_text()) if status_path.is_file() else {}
     started_at = previous.get("started_at", datetime.now().astimezone().isoformat(timespec="seconds"))
     elapsed_before = float(previous.get("elapsed_seconds", 0))
     session_started = time.monotonic()
+    last_status_write = session_started - 600
     current_run = None
 
     def update_status(state, error=None):
+        nonlocal last_status_write
         elapsed = elapsed_before + time.monotonic() - session_started
         eta = elapsed / completed * (total - completed) if completed else None
         status = {
@@ -324,28 +515,41 @@ def main():
         }
         if error:
             status["error"] = error
-        _write_json(status_path, status)
+        now = time.monotonic()
+        if (
+            not mapping or state != "running" or completed % 10 == 0
+            or now - last_status_write >= 600
+        ):
+            _write_json(status_path, status)
+            last_status_write = now
         return elapsed, eta
 
     print(f"Sweep folder: {sweep_dir}", flush=True)
     print(f"Live status: {status_path}", flush=True)
     try:
         with results_path.open("a" if args.resume_dir else "w", newline="") as stream:
-            writer = csv.DictWriter(stream, fieldnames=RESULT_COLUMNS)
+            writer = csv.DictWriter(stream, fieldnames=columns)
             if stream.tell() == 0:
                 writer.writeheader()
                 stream.flush()
+            last_results_flush = time.monotonic()
             update_status("running")
             if rows:
-                _summarize(rows, sweep_dir)
                 print(f"Resuming: {completed}/{total} runs complete.", flush=True)
 
             for name, parameter, value, repeat, settings in runs:
-                key = (name, value, repeat)
+                key = (
+                    settings["frozen_hidden_layers"], settings["max_samples"],
+                    settings["epochs"], repeat,
+                ) if mapping else (name, value, repeat)
                 if key in completed_keys:
                     continue
                 seed = args.seed + repeat - 1
-                tag = f"{name}_{value}_rep{repeat:02d}_seed{seed}"
+                tag = (
+                    f"map_f{settings['frozen_hidden_layers']}_n{settings['max_samples']}"
+                    f"_e{settings['epochs']}_rep{repeat:02d}_seed{seed}"
+                    if mapping else f"{name}_{value}_rep{repeat:02d}_seed{seed}"
+                )
                 run_arguments = _arguments(
                     args,
                     model,
@@ -354,14 +558,25 @@ def main():
                     tag,
                     seed,
                 )
+                run_description = (
+                    f"samples={settings['max_samples']}, epochs={settings['epochs']}, "
+                    f"frozen={settings['frozen_hidden_layers']}"
+                    if mapping else f"{name}={value}"
+                )
                 current_run = {
                     "sweep": name,
                     "value": value,
                     "repeat": repeat,
                     "started_at": datetime.now().astimezone().isoformat(timespec="seconds"),
                 }
-                update_status("running")
-                print(f"Starting [{completed + 1}/{total}] {name}={value}, repeat={repeat}", flush=True)
+                if mapping:
+                    current_run.update(settings)
+                if not mapping:
+                    update_status("running")
+                    print(
+                        f"Starting [{completed + 1}/{total}] {run_description}, repeat={repeat}",
+                        flush=True,
+                    )
                 run_started = time.monotonic()
                 last_progress_report = run_started
 
@@ -405,23 +620,31 @@ def main():
                     "checkpoint": result["checkpoint"],
                 }
                 writer.writerow(row)
-                stream.flush()
                 rows.append(row)
                 completed_keys.add(key)
                 completed += 1
                 current_run = None
-                _summarize(rows, sweep_dir)
+                now = time.monotonic()
+                if (
+                    not mapping or completed % 10 == 0
+                    or now - last_results_flush >= 600
+                ):
+                    stream.flush()
+                    last_results_flush = now
                 elapsed, eta = update_status("running")
                 remaining = str(timedelta(seconds=round(eta))) if eta is not None else "pending"
-                print(
-                    f"[{completed}/{total}] {name}={value}, repeat={repeat}: "
-                    f"W2={result['wasserstein_distance']}; "
-                    f"run {timedelta(seconds=round(time.monotonic() - run_started))}; "
-                    f"elapsed {timedelta(seconds=round(elapsed))}; ETA {remaining}",
-                    flush=True,
-                )
+                if not mapping or completed % 10 == 0 or completed == total:
+                    print(
+                        f"[{completed}/{total}] {run_description}, repeat={repeat}: "
+                        f"W2={result['wasserstein_distance']}; "
+                        f"run {timedelta(seconds=round(time.monotonic() - run_started))}; "
+                        f"elapsed {timedelta(seconds=round(elapsed))}; ETA {remaining}",
+                        flush=True,
+                    )
     except KeyboardInterrupt:
         elapsed, eta = update_status("paused")
+        if rows and (not mapping or args.task_count == 1):
+            _summarize(rows, sweep_dir, mapping)
         remaining = str(timedelta(seconds=round(eta))) if eta is not None else "unknown"
         print(
             f"\nPaused after {completed}/{total} runs. The active run restarts when resumed. "
@@ -437,8 +660,12 @@ def main():
     update_status("complete")
     print(f"Sweep folder: {sweep_dir}")
     print(f"Run results: {results_path}")
-    print(f"Trend summary: {sweep_dir / 'sweep_summary.csv'}")
-    print(f"Trend figure: {sweep_dir / 'sweep_trends.png'}")
+    if mapping and args.task_count > 1:
+        print(f"After all array tasks complete, merge with --mapping --merge --resume-dir {sweep_dir}")
+    else:
+        _summarize(rows, sweep_dir, mapping)
+        print(f"Summary: {sweep_dir / f'{prefix}_summary.csv'}")
+        print(f"Figure: {sweep_dir / ('sweep_map.png' if mapping else 'sweep_trends.png')}")
 
 
 if __name__ == "__main__":
