@@ -13,6 +13,7 @@ def compute_potential(
     period=CHAIN_PERIOD,
     well_amplitude=3.0,
     well_width=0.5,
+    well_separation=2.0,
     n_cells=8,
 ):
     if potential_type == "chain":
@@ -32,10 +33,10 @@ def compute_potential(
     if potential_type not in {"double-well", "double-well-Hbarrier"}:
         raise ValueError(f"Unsupported potential type: {potential_type}")
     g1 = well_amplitude * np.exp(
-        -((x + 1.0) ** 2 + y**2) / (2 * well_width**2)
+        -((x + well_separation / 2) ** 2 + y**2) / (2 * well_width**2)
     )
     g2 = well_amplitude * np.exp(
-        -((x - 1.0) ** 2 + y**2) / (2 * well_width**2)
+        -((x - well_separation / 2) ** 2 + y**2) / (2 * well_width**2)
     )
     ridge = 0.0
     if potential_type == "double-well-Hbarrier":

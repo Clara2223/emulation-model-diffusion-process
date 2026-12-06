@@ -38,6 +38,10 @@ def main():
         help="Gaussian well width in x and y (default: 0.5).",
     )
     parser.add_argument(
+        "--well-separation", type=float, default=2.0,
+        help="Double-well center-to-center distance (default: 2.0).",
+    )
+    parser.add_argument(
         "--n-cells", type=int, default=8,
         help="Number of repeated cells in the periodic chain (two wells per cell; default: 8).",
     )
@@ -61,11 +65,15 @@ def main():
         parser.error("--n-cells must be positive")
     if not np.isfinite(args.well_width) or args.well_width <= 0:
         parser.error("--well-width must be finite and positive")
+    if not np.isfinite(args.well_separation) or args.well_separation <= 0:
+        parser.error("--well-separation must be finite and positive")
     if args.well_amplitude is not None and args.well_amplitude <= 0:
         parser.error("--well-amplitude must be positive")
     if args.target_transitions_half is not None and args.target_transitions_half <= 0:
         parser.error("--target-transitions-half must be positive")
     is_chain = args.potential == "chain"
+    if is_chain and args.well_separation != 2.0:
+        parser.error("--well-separation applies only to double-well; use --n-cells for chain")
     
     
     
@@ -84,6 +92,7 @@ def main():
             "mass": mass,
             "well_width": sigma_x,
             "confinement": k_confine,
+            "well_separation": args.well_separation,
         }
         well_amplitude = well_amplitude_for_rate(
             target_transition_rate, **tst_parameters,
@@ -93,11 +102,17 @@ def main():
     box_length = 16.0
     n_cells = args.n_cells
     cell_spacing = box_length / n_cells
-    well_separation = cell_spacing / 2
+    chain_well_separation = cell_spacing / 2
     cell_centers = cell_spacing * np.arange(n_cells)
-    well_x_centers = (cell_centers[:, None] + [-well_separation / 2, well_separation / 2]).ravel()
+    well_x_centers = (
+        cell_centers[:, None]
+        + [-chain_well_separation / 2, chain_well_separation / 2]
+    ).ravel()
     well_amplitudes = np.tile([A1, A2], n_cells)
-    double_well_centers = np.array([[-1.0, 0.0], [1.0, 0.0]])
+    double_well_centers = np.array([
+        [-args.well_separation / 2, 0.0],
+        [args.well_separation / 2, 0.0],
+    ])
 
     @jit(nopython=True)
     def potential(x, y):
@@ -128,7 +143,8 @@ def main():
                 -np.sum(wells * dy / sigma_y**2) - k_confine * y)
 
     # Underdamped Langevin dynamics; only the chain wraps periodically in x.
-    position = np.array([(-well_separation / 2 if args.potential == "chain" else args.init_pos), 0.0])
+    start_x = -chain_well_separation / 2 if is_chain else args.init_pos
+    position = np.array([start_x, 0.0])
     velocity = np.zeros(2)
     noise_scale = np.sqrt(2 * gamma * kBT * dt) / mass
     
@@ -142,7 +158,6 @@ def main():
     
     for traj in range(n_trajectories):
         # Init x position
-        start_x = -well_separation / 2 if args.potential == "chain" else args.init_pos
         position = np.array([start_x, 0.0])
         velocity = np.zeros(2)
         
@@ -187,10 +202,15 @@ def main():
     potential_name = args.potential.replace("-", "_")
     amplitude_label = f"{well_amplitude:.2f}".rstrip("0").rstrip(".").replace(".", "p")
     width_label = f"{args.well_width:.2f}".rstrip("0").rstrip(".").replace(".", "p")
+    separation_label = (
+        f"_wellD{args.well_separation:.2f}".rstrip("0").rstrip(".").replace(".", "p")
+        if not is_chain else ""
+    )
     parameter_name = f"_{n_cells}cells" if is_chain else ""
 
     data_path = args.output_dir / (
-        f"{args.dimension}D_{potential_name}{parameter_name}_wellW{width_label}_"
+        f"{args.dimension}D_{potential_name}{parameter_name}{separation_label}_"
+        f"wellW{width_label}_"
         f"wellA{amplitude_label}_"
         f"{scientific_count(n_steps)}steps_"
         f"{scientific_count(burn_in)}burn_{date}.npz"
@@ -211,6 +231,7 @@ def main():
         potential_type="double-well" if not is_chain else "chain",
         well_amplitude=A1,
         well_width=args.well_width,
+        well_separation=args.well_separation,
         n_cells=n_cells,
         box_length=box_length,
     )

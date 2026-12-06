@@ -45,6 +45,9 @@ def plot_simulation(
         potential_type = str(archive["potential_type"].item())
         well_amplitude = float(archive["well_amplitude"])
         well_width = float(archive["well_width"]) if "well_width" in archive else 0.5
+        well_separation = (
+            float(archive["well_separation"]) if "well_separation" in archive else 2.0
+        )
         n_cells = int(archive["n_cells"]) if "n_cells" in archive else 8
         saved_box_length = float(archive["box_length"]) if "box_length" in archive else 32.0
         md_time = (
@@ -98,7 +101,11 @@ def plot_simulation(
     y_flat = spatial_positions[..., 1].flatten()
 
     box_length = saved_box_length if potential_type == "chain" else None
-    x_min, x_max = (0.0, box_length) if potential_type == "chain" else (-2.5, 2.5)
+    if potential_type == "chain":
+        x_min, x_max = 0.0, box_length
+    else:
+        x_extent = max(2.5, well_separation / 2 + 3 * well_width)
+        x_min, x_max = -x_extent, x_extent
 
     fig = plt.figure(figsize=(16, 17))
     gs = fig.add_gridspec(3, 2)
@@ -110,7 +117,8 @@ def plot_simulation(
     X, Y = np.meshgrid(x_grid, y_grid)
     Z_pot = compute_potential(
         X, Y, potential_type, period=box_length or 32.0,
-        well_amplitude=well_amplitude, well_width=well_width, n_cells=n_cells,
+        well_amplitude=well_amplitude, well_width=well_width,
+        well_separation=well_separation, n_cells=n_cells,
     )
     contour = ax1.contour(X, Y, Z_pot, levels=12, cmap="Greys", alpha=0.5)
     ax1.clabel(contour, inline=True, fontsize=8)
@@ -190,7 +198,8 @@ def plot_simulation(
     x_line = np.linspace(x_min, x_max, 300)
     v_slice = compute_potential(
         x_line, np.zeros_like(x_line), potential_type, period=box_length or 32.0,
-        well_amplitude=well_amplitude, well_width=well_width, n_cells=n_cells,
+        well_amplitude=well_amplitude, well_width=well_width,
+        well_separation=well_separation, n_cells=n_cells,
     )
     ax4_twin.plot(x_line, v_slice, color="black", lw=2, linestyle="--", label="$V(x, 0)$")
     ax4.set_title("Marginal Distribution $p(x)$ & Energy Barrier")

@@ -76,8 +76,9 @@ import numpy as np
 # with no physical conversion for Planck's constant. Rates here use classical TST.
 
 
-def _terms(x, amplitude, well_width, confinement):
-    offsets = np.array([x + 1, x - 1])
+def _terms(x, amplitude, well_width, confinement, well_separation=2.0):
+    half_separation = well_separation / 2
+    offsets = np.array([x + half_separation, x - half_separation])
     wells = np.exp(-offsets**2 / (2 * well_width**2))
     energy = -amplitude * wells.sum() + confinement * x**2 / 2
     gradient = amplitude * np.sum(offsets * wells) / well_width**2 + confinement * x
@@ -86,10 +87,12 @@ def _terms(x, amplitude, well_width, confinement):
     return energy, gradient, curvature_x, curvature_y
 
 
-def _well(amplitude, well_width, confinement):
-    x = -1.0
+def _well(amplitude, well_width, confinement, well_separation=2.0):
+    x = -well_separation / 2
     for _ in range(100):
-        _, gradient, curvature, _ = _terms(x, amplitude, well_width, confinement)
+        _, gradient, curvature, _ = _terms(
+            x, amplitude, well_width, confinement, well_separation,
+        )
         if curvature <= 0:
             raise ValueError("Gaussian well has no stable minimum")
         step = gradient / curvature
@@ -99,13 +102,26 @@ def _well(amplitude, well_width, confinement):
     raise ValueError("Could not locate the well minimum")
 
 
-def harmonic_tst(amplitude=3.0, kBT=0.4, mass=1.0, well_width=0.5, confinement=0.2):
+def harmonic_tst(
+    amplitude=3.0,
+    kBT=0.4,
+    mass=1.0,
+    well_width=0.5,
+    confinement=0.2,
+    well_separation=2.0,
+):
     """Return harmonic-TST rate and barrier for the Gaussian double well."""
-    if min(kBT, mass, amplitude, well_width, confinement) <= 0:
-        raise ValueError("Thermal energy, mass, widths, amplitude and confinement must be positive")
-    well_x = _well(amplitude, well_width, confinement)
-    well_E, _, wx, wy = _terms(well_x, amplitude, well_width, confinement)
-    saddle_E, _, sx, sy = _terms(0, amplitude, well_width, confinement)
+    if min(kBT, mass, amplitude, well_width, confinement, well_separation) <= 0:
+        raise ValueError(
+            "Thermal energy, mass, amplitude, width, confinement and separation must be positive"
+        )
+    well_x = _well(amplitude, well_width, confinement, well_separation)
+    well_E, _, wx, wy = _terms(
+        well_x, amplitude, well_width, confinement, well_separation,
+    )
+    saddle_E, _, sx, sy = _terms(
+        0, amplitude, well_width, confinement, well_separation,
+    )
     if sx >= 0 or sy <= 0:
         raise ValueError("Potential has no first-order saddle at x=0")
     barrier = saddle_E - well_E
@@ -116,11 +132,15 @@ def harmonic_tst(amplitude=3.0, kBT=0.4, mass=1.0, well_width=0.5, confinement=0
 def _solve_amplitude(target, rate_target, parameters):
     fn = lambda amplitude: harmonic_tst(**(parameters | {"amplitude": amplitude}))[0 if rate_target else 1]
     well_width = parameters["well_width"]
-    if well_width >= 1:
-        raise ValueError("Potential has no first-order saddle at x=0 for well_width >= 1")
+    half_separation = parameters.get("well_separation", 2.0) / 2
+    if well_width >= half_separation:
+        raise ValueError("Potential has no first-order saddle at x=0 for this well width and separation")
     saddle_threshold = (
         parameters["confinement"] * well_width**4
-        / (2 * np.exp(-0.5 / well_width**2) * (1 - well_width**2))
+        / (
+            2 * np.exp(-0.5 * half_separation**2 / well_width**2)
+            * (half_separation**2 - well_width**2)
+        )
     )
     lo = max(0.1, saddle_threshold * 2)
     hi = max(1.0, lo * 2)
@@ -147,9 +167,10 @@ def well_amplitude_for_rate(target_rate, **parameters):
 
 def _arrhenius(barrier, parameters):
     well_x = _well(parameters["amplitude"], parameters["well_width"],
-                   parameters["confinement"])
+                   parameters["confinement"], parameters.get("well_separation", 2.0))
     _, _, curvature, _ = _terms(well_x, parameters["amplitude"],
-                                parameters["well_width"], parameters["confinement"])
+                                parameters["well_width"], parameters["confinement"],
+                                parameters.get("well_separation", 2.0))
     attempt = np.sqrt(curvature / parameters["mass"]) / (2 * np.pi)
     return float(attempt * np.exp(-barrier / parameters["kBT"]))
 
@@ -182,6 +203,7 @@ def main():
     parser.add_argument("--mass", type=float, default=1.0)
     parser.add_argument("--well-amplitude", type=float, default=3.0)
     parser.add_argument("--well-width", type=float, default=0.5)
+    parser.add_argument("--well-separation", type=float, default=2.0)
     parser.add_argument("--confinement", type=float, default=0.2)
     args = parser.parse_args()
 
@@ -198,7 +220,8 @@ def main():
 
     p = dict(kBT=args.kBT, mass=args.mass,
              amplitude=args.well_amplitude, well_width=args.well_width,
-             confinement=args.confinement)
+             confinement=args.confinement,
+             well_separation=args.well_separation)
     if args.method == "pmf":
         if not args.data:
             parser.error("--method pmf requires --data")
