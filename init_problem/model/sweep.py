@@ -7,7 +7,7 @@ import sys
 import time
 from collections import defaultdict
 from datetime import datetime, timedelta
-from itertools import combinations, product
+from itertools import product
 from pathlib import Path
 
 import matplotlib
@@ -23,13 +23,20 @@ from .data import (
     get_potential_settings,
     load_equilibrium_bundle,
 )
+from .predict import RESULTS_VIEWS, log_sweep_summary, plot_checkpoint
 from .run import run_training_and_eval
 
 
 RESULT_COLUMNS = [
     "sweep", "parameter", "value", "repeat", "seed", "frozen_hidden_layers",
-    "max_samples", "epochs", "wasserstein_distance", "wasserstein_method", "checkpoint",
+    "max_samples", "epochs", "wasserstein_distance",
+    "potential_energy_wasserstein_distance", "wasserstein_method", "checkpoint",
 ]
+LEGACY_RESULT_COLUMNS = [
+    field for field in RESULT_COLUMNS
+    if field != "potential_energy_wasserstein_distance"
+]
+DEFAULT_3D_AXES = ("epochs", "max_samples", "frozen_hidden_layers")
 
 def _sample_counts(minimum, maximum, count, scale):
     if minimum < 2 or maximum < minimum or count < 2:
@@ -49,96 +56,288 @@ def _plot_map(summary, directory, plot_type, plot_axes):
         if key not in {"repeats", "mean_wasserstein"}
         and isinstance(value, (int, float, np.number))
     )
-    pairs = [tuple(pair) for pair in plot_axes] if plot_axes else list(combinations(axes, 2))
-    if any(x == y or x not in axes or y not in axes for x, y in pairs):
-        raise ValueError(f"Plot axes must be distinct numeric columns from {', '.join(axes)}")
     labels = {
         "max_samples": "Training samples",
         "epochs": "Epochs",
         "frozen_hidden_layers": "Frozen hidden layers",
     }
-    labels = {axis: labels.get(axis, axis.replace("_", " ").title())
-              for pair in pairs for axis in pair}
-    grouped = defaultdict(list)
-    for row in summary:
-        for x, y in pairs:
-            grouped[x, y, row[x], row[y]].append(row["mean_wasserstein"])
-    points = {
-        pair: [
-            (x_value, y_value, float(np.mean(values)))
-            for (x, y, x_value, y_value), values in grouped.items() if (x, y) == pair
-        ]
-        for pair in pairs
-    }
-    scores = [score for values in points.values() for _, _, score in values]
-    limits = min(scores), max(scores)
+    labels = {axis: labels.get(axis, axis.replace("_", " ").title()) for axis in axes}
 
     if plot_type == "3d":
+        if plot_axes:
+            if len(plot_axes) != 1 or len(plot_axes[0]) not in (2, 3):
+                raise ValueError("A 3D plot accepts one pair or one triple of axes")
+            plot_axes = tuple(plot_axes[0])
+            if len(plot_axes) == 2:
+                remaining = next(
+                    (axis for axis in DEFAULT_3D_AXES if axis in axes and axis not in plot_axes),
+                    None,
+                )
+                if remaining is None:
+                    raise ValueError("Could not infer the third 3D axis; provide three axes")
+                plot_axes += (remaining,)
+        else:
+            plot_axes = tuple(axis for axis in DEFAULT_3D_AXES if axis in axes)
+        if len(plot_axes) != 3 or len(set(plot_axes)) != 3 or any(
+            axis not in axes for axis in plot_axes
+        ):
+            raise ValueError(f"3D axes must be three distinct numeric columns from {', '.join(axes)}")
+
+        grouped = defaultdict(list)
+        for row in summary:
+            grouped[tuple(row[axis] for axis in plot_axes)].append(row["mean_wasserstein"])
+        points = [
+            (*coordinates, float(np.mean(scores)))
+            for coordinates, scores in sorted(grouped.items())
+        ]
+        limits = (
+            min(point[3] for point in points),
+            max(point[3] for point in points),
+        )
         try:
             import plotly.graph_objects as go
         except ImportError as error:
             raise RuntimeError(
                 "3D sweep plots require Plotly; install init_problem/requirements-plotting.txt"
             ) from error
-        paths = []
-        for (x, y), values in points.items():
-            path = directory / f"sweep_map_{x}_vs_{y}.html"
-            figure = go.Figure(go.Scatter3d(
-                x=[point[0] for point in values], y=[point[1] for point in values],
-                z=[point[2] for point in values], mode="markers",
-                marker={
-                    "size": 5, "color": [point[2] for point in values],
-                    "colorscale": "Viridis", "cmin": limits[0], "cmax": limits[1],
-                    "colorbar": {"title": "Mean Wasserstein distance"},
+        path = directory / "sweep_map_3d.html"
+        figure = go.Figure(go.Scatter3d(
+            x=[point[0] for point in points],
+            y=[point[1] for point in points],
+            z=[point[2] for point in points],
+            mode="markers",
+            marker={
+                "size": 9, "color": [point[3] for point in points],
+                "colorscale": "Viridis", "cmin": limits[0], "cmax": limits[1],
+                "colorbar": {
+                    "title": {"text": "Mean Wasserstein distance", "font": {"size": 15}},
+                    "tickfont": {"size": 13},
                 },
-            ))
-            figure.update_layout(
-                title=f"{labels[x]} vs. {labels[y]}", template="simple_white",
-                scene={
-                    "xaxis_title": labels[x], "yaxis_title": labels[y],
-                    "zaxis_title": "Mean Wasserstein distance",
+            },
+        ))
+        figure.update_layout(
+            title={"text": "Sweep map", "font": {"size": 18}},
+            font={"size": 15}, template="simple_white",
+            scene={
+                "xaxis": {
+                    "title": {"text": labels[plot_axes[0]], "font": {"size": 16}},
+                    "tickfont": {"size": 13},
                 },
-            )
-            figure.write_html(path, include_plotlyjs="directory")
-            paths.append(path)
-        return paths
+                "yaxis": {
+                    "title": {"text": labels[plot_axes[1]], "font": {"size": 16}},
+                    "tickfont": {"size": 13},
+                },
+                "zaxis": {
+                    "title": {"text": labels[plot_axes[2]], "font": {"size": 16}},
+                    "tickfont": {"size": 13},
+                },
+            },
+        )
+        figure.write_html(path, include_plotlyjs="directory")
+        return [path]
 
+    pairs = [tuple(pair) for pair in plot_axes] if plot_axes else [("max_samples", "epochs")]
+    if any(len(pair) != 2 for pair in pairs) or any(
+        x == y or x not in axes or y not in axes for x, y in pairs
+    ):
+        raise ValueError(f"2D plot axes must be distinct numeric columns from {', '.join(axes)}")
+    points = {}
+    for x, y in pairs:
+        facet_axes = tuple(axis for axis in axes if axis not in (x, y))
+        groups = defaultdict(list)
+        for row in summary:
+            groups[tuple(row[axis] for axis in facet_axes)].append(
+                (row[x], row[y], row["mean_wasserstein"]),
+            )
+        points[x, y] = groups
+    scores = [
+        point[2] for groups in points.values()
+        for values in groups.values() for point in values
+    ]
+    limits = min(scores), max(scores)
     try:
         import scienceplots  # noqa: F401
     except ImportError as error:
         raise RuntimeError(
             "2D sweep plots require SciencePlots; install init_problem/requirements-plotting.txt"
         ) from error
+    paths = []
     with plt.style.context(["science", "ieee", "no-latex"]):
-        figure, axes = plt.subplots(
-            1, len(pairs), figsize=(5 * len(pairs), 4.5), squeeze=False,
-            constrained_layout=True,
-        )
-        for axis, (x, y) in zip(axes[0], pairs):
-            values = points[x, y]
-            scatter = axis.scatter(
-                [point[0] for point in values], [point[1] for point in values],
-                c=[point[2] for point in values], cmap="viridis",
-                vmin=limits[0], vmax=limits[1], marker="s", s=65,
-            )
-            axis.set(
-                xlabel=labels[x], ylabel=labels[y],
-                title=f"{labels[x]} vs. {labels[y]}",
-            )
-            figure.colorbar(scatter, ax=axis, label="Mean Wasserstein distance")
-        path = directory / "sweep_map.png"
-        figure.savefig(path, dpi=300)
-    plt.close(figure)
-    return [path]
+        with plt.rc_context({
+            "font.size": 18, "axes.labelsize": 24, "axes.titlesize": 23,
+            "xtick.labelsize": 18, "ytick.labelsize": 18,
+        }):
+            for (x, y), groups in points.items():
+                facet_axes = tuple(axis for axis in axes if axis not in (x, y))
+                for facet_values, values in sorted(groups.items()):
+                    facet_label = ", ".join(
+                        f"{labels.get(axis, axis.replace('_', ' ').title())} = {value}"
+                        for axis, value in zip(facet_axes, facet_values)
+                    )
+                    title = f"{labels[x]} vs. {labels[y]}"
+                    if facet_label:
+                        title = f"{title}\n{facet_label}"
+                    suffix = "_".join(
+                        f"{axis}_{value}" for axis, value in zip(facet_axes, facet_values)
+                    )
+                    path = directory / (
+                        f"sweep_map_{x}_vs_{y}_{suffix}.png" if suffix
+                        else f"sweep_map_{x}_vs_{y}.png"
+                    )
+                    figure = plt.figure(figsize=(16, 9), constrained_layout=True)
+                    grid = figure.add_gridspec(1, 3, width_ratios=(1, 0.07, 0.55))
+                    axis = figure.add_subplot(grid[0, 0])
+                    colorbar_axis = figure.add_subplot(grid[0, 1])
+                    legend_axis = figure.add_subplot(grid[0, 2])
+                    scatter = axis.scatter(
+                        [point[0] for point in values], [point[1] for point in values],
+                        c=[point[2] for point in values], cmap="viridis",
+                        vmin=limits[0], vmax=limits[1], marker="s", s=220, zorder=3,
+                    )
+                    minimum = min(values, key=lambda point: point[2])
+                    minimum_parameters = [
+                        (x, minimum[0]), (y, minimum[1]),
+                        *zip(facet_axes, facet_values),
+                    ]
+                    minimum_label = "\n".join([
+                        f"Mean Wasserstein: {minimum[2]:.6g}",
+                        *(f"{labels[parameter]}: {value}"
+                          for parameter, value in minimum_parameters),
+                    ])
+                    axis.scatter(
+                        [minimum[0]], [minimum[1]], marker="x", s=900,
+                        color="white", linewidths=8, zorder=1,
+                    )
+                    axis.scatter(
+                        [minimum[0]], [minimum[1]], marker="x", s=600,
+                        color="#d62728", linewidths=4.5, zorder=2,
+                    )
+                    axis.scatter(
+                        [minimum[0]], [minimum[1]], c=[minimum[2]],
+                        cmap="viridis", vmin=limits[0], vmax=limits[1],
+                        marker="s", s=220, zorder=12,
+                    )
+                    axis.set_xlabel(labels[x], fontsize=24, labelpad=14)
+                    axis.set_ylabel(labels[y], fontsize=24, labelpad=14)
+                    axis.set_title(title, fontsize=23, pad=20)
+                    axis.tick_params(axis="both", labelsize=18, pad=8, length=6, width=1.5)
+                    colorbar = figure.colorbar(scatter, cax=colorbar_axis)
+                    colorbar.set_label("Mean Wasserstein distance", fontsize=20, labelpad=18)
+                    colorbar.ax.tick_params(labelsize=16, length=5, width=1.3)
+                    legend_axis.set_axis_off()
+                    legend_axis.plot(
+                        [], [], marker="x", linestyle="none", color="#d62728",
+                        markersize=20, markeredgewidth=4, label=minimum_label,
+                    )
+                    legend_axis.legend(
+                        loc="upper left", fontsize=18, title="Minimum distance found",
+                        title_fontsize=20, frameon=True, framealpha=1,
+                        borderpad=1.3, labelspacing=1.2, handletextpad=1.2,
+                    )
+                    figure.savefig(path, dpi=300)
+                    plt.close(figure)
+                    paths.append(path)
+    return paths
 
 
-def _summarize(rows, directory, mapping=False, plot_type="2d", plot_axes=None):
+def _plot_optimal_predictions(rows, summary, directory, plot_axes, results_view):
+    axes = tuple(
+        key for key, value in summary[0].items()
+        if key not in {"repeats", "mean_wasserstein"}
+        and isinstance(value, (int, float, np.number))
+    )
+    pairs = [tuple(pair) for pair in plot_axes] if plot_axes else [("max_samples", "epochs")]
+    paths = []
+    for x, y in pairs:
+        facet_axes = tuple(axis for axis in axes if axis not in (x, y))
+        groups = defaultdict(list)
+        for row in summary:
+            groups[tuple(row[axis] for axis in facet_axes)].append(row)
+        for _, settings in sorted(groups.items()):
+            best = min(settings, key=lambda row: row["mean_wasserstein"])
+            matches = [
+                row for row in rows
+                if int(row["repeat"]) == 1
+                and all(int(row[axis]) == int(best[axis]) for axis in axes)
+            ]
+            if len(matches) != 1:
+                raise ValueError(
+                    "Cannot identify the first-repeat checkpoint for the minimum "
+                    f"map point {dict(zip(axes, (best[axis] for axis in axes)))}"
+                )
+            result = matches[0]
+            checkpoint_text = result.get("checkpoint", "").strip()
+            if not checkpoint_text:
+                print(
+                    "Warning: no first-repeat checkpoint is recorded for the "
+                    f"minimum map point {dict(zip(axes, (best[axis] for axis in axes)))}; "
+                    "skipping its optimal prediction figure.",
+                    file=sys.stderr,
+                )
+                continue
+            checkpoint = Path(checkpoint_text)
+            if not checkpoint.is_file():
+                print(
+                    f"Warning: optimal map checkpoint is missing: {checkpoint}; "
+                    "skipping its prediction figure.",
+                    file=sys.stderr,
+                )
+                continue
+            generated_path = checkpoint.with_name(
+                f"{checkpoint.stem.removesuffix('_checkpoint')}_generated.npz"
+            )
+            if not generated_path.is_file():
+                print(
+                    "Warning: saved samples for the exact Wasserstein comparison "
+                    f"are missing: {generated_path}; skipping its prediction figure.",
+                    file=sys.stderr,
+                )
+                continue
+            with np.load(generated_path) as generated_archive:
+                required = {
+                    "wasserstein_validation", "wasserstein_generated",
+                    "wasserstein_distance_value", "wasserstein_method",
+                }
+                if not required.issubset(generated_archive.files):
+                    print(
+                        "Warning: saved samples do not contain the exact "
+                        f"Wasserstein inputs: {generated_path}; "
+                        "skipping its prediction figure.",
+                        file=sys.stderr,
+                    )
+                    continue
+            setting_suffix = "_".join(f"{axis}_{best[axis]}" for axis in axes)
+            output = directory / (
+                f"sweep_map_optimal_prediction_{x}_vs_{y}_{setting_suffix}_rep1.png"
+                if setting_suffix else f"sweep_map_optimal_prediction_{x}_vs_{y}_rep1.png"
+            )
+            plot_checkpoint(
+                checkpoint,
+                plot="results",
+                results_view=results_view,
+                wasserstein_method=result["wasserstein_method"],
+                results_output_path=output,
+            )
+            paths.append(output)
+    return paths
+
+
+def _summarize(
+    rows,
+    directory,
+    mapping=False,
+    plot_type="2d",
+    plot_axes=None,
+    results_view="summary",
+    include_result_plots=False,
+):
     if mapping:
         axis_fields = [
             field for field in RESULT_COLUMNS
             if field not in {
                 "sweep", "parameter", "value", "repeat", "seed",
-                "wasserstein_distance", "wasserstein_method", "checkpoint",
+                "wasserstein_distance", "potential_energy_wasserstein_distance",
+                "wasserstein_method", "checkpoint",
             }
         ]
         groups = defaultdict(list)
@@ -157,7 +356,12 @@ def _summarize(rows, directory, mapping=False, plot_type="2d", plot_axes=None):
             writer.writeheader()
             writer.writerows(summary)
 
-        return _plot_map(summary, directory, plot_type, plot_axes)
+        figures = _plot_map(summary, directory, plot_type, plot_axes)
+        if include_result_plots and plot_type == "2d":
+            figures.extend(
+                _plot_optimal_predictions(rows, summary, directory, plot_axes, results_view)
+            )
+        return figures
 
     groups = defaultdict(list)
     for row in rows:
@@ -196,6 +400,20 @@ def _summarize(rows, directory, mapping=False, plot_type="2d", plot_axes=None):
     return [figure_path]
 
 
+def _log_best_map(directory, model, method):
+    with (directory / "sweep_map_summary.csv").open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    best = min(rows, key=lambda row: float(row["mean_wasserstein"]))
+    parameters = {
+        key: int(value) for key, value in best.items()
+        if key not in {"repeats", "mean_wasserstein"}
+    }
+    return log_sweep_summary(
+        directory, model, parameters, float(best["mean_wasserstein"]),
+        method, int(best["repeats"]),
+    )
+
+
 def _write_json(path, value):
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     temporary.write_text(json.dumps(value, indent=2) + "\n")
@@ -207,9 +425,13 @@ def _read_rows(path):
         return []
     with path.open(newline="") as stream:
         reader = csv.DictReader(stream)
-        if reader.fieldnames != RESULT_COLUMNS:
+        if reader.fieldnames not in (RESULT_COLUMNS, LEGACY_RESULT_COLUMNS):
             raise ValueError(f"Incompatible sweep results header: {path}")
-        return list(reader)
+        rows = list(reader)
+        if reader.fieldnames == LEGACY_RESULT_COLUMNS:
+            for row in rows:
+                row["potential_energy_wasserstein_distance"] = ""
+        return rows
 
 
 def _row_key(row):
@@ -228,13 +450,14 @@ def _config(args, model, mapping=False):
     }
     config["model"] = model
     config["plot_type"] = args.plot_type or "2d"
+    config["results_view"] = args.results_view or "summary"
     if mapping:
         config["mapping"] = "full_factorial"
         config["task_count"] = args.task_count
     return config
 
 
-def _merge_map(directory, plot_type=None, plot_axes=None):
+def _merge_map(directory, plot_type=None, plot_axes=None, results_view=None):
     config_path = directory / "sweep_map_config.json"
     if not config_path.is_file():
         raise ValueError(f"No task results found in {directory}")
@@ -263,8 +486,12 @@ def _merge_map(directory, plot_type=None, plot_axes=None):
         rows, directory, mapping=True,
         plot_type=plot_type or config.get("plot_type", "2d"),
         plot_axes=config.get("plot_axes") if plot_axes is None else plot_axes,
+        results_view=results_view or config.get("results_view", "summary"),
+        include_result_plots=True,
     )
+    log_path = _log_best_map(directory, config["model"], config["wasserstein_method"])
     print(f"Merged {len(rows)} runs in {directory}")
+    print(f"Prediction log: {log_path}")
     for figure in figures:
         print(f"Figure: {figure}")
 
@@ -333,7 +560,16 @@ def _planned_runs(args, sample_counts, mapping=False):
 
 
 #input arguments for the training and evaluation run
-def _arguments(args, model, directory, settings, tag, seed):
+def _arguments(
+    args,
+    model,
+    directory,
+    settings,
+    tag,
+    seed,
+    save_checkpoint=False,
+    save_generated_samples=False,
+):
     options = {
         "--data": args.data, "--finetune-checkpoint": args.base_checkpoint,
         "--model": model, "--trajectory": args.trajectory, "--period": args.period,
@@ -346,8 +582,10 @@ def _arguments(args, model, directory, settings, tag, seed):
     }
     arguments = [item for pair in options.items() for item in (pair[0], str(pair[1]))]
     arguments.extend(("--finetuning", "--sweep-run"))
-    if args.save_checkpoints:
+    if save_checkpoint:
         arguments.append("--save-checkpoint")
+    if save_generated_samples:
+        arguments.append("--save-generated-samples")
     return arguments
 
 
@@ -368,11 +606,15 @@ def _parser(mapping=False):
     parser.add_argument("--freeze-levels", nargs="+", type=int, default=[0, 1, 2])
     parser.add_argument(
         "--plot-type", choices=("2d", "3d"),
-        help="Save a SciencePlots-styled PNG (default) or rotatable interactive 3D HTML plots.",
+        help="Save per-setting 2D maps and optimal prediction PNGs (default), or one interactive 3D HTML plot.",
     )
     parser.add_argument(
-        "--plot-axes", nargs=2, action="append", metavar=("X", "Y"),
-        help="Plot this numeric axis pair; repeat for multiple pairs (default: all pairs).",
+        "--plot-axes", nargs="+", action="append",
+        help="For 2D, pass an axis pair (default: samples vs. epochs); for 3D, pass a pair or triple.",
+    )
+    parser.add_argument(
+        "--results-view", choices=RESULTS_VIEWS, default=None,
+        help="Results view for each optimal 2D prediction figure (default: summary).",
     )
     if not mapping:
         parser.add_argument("--control-samples", type=int, default=100_000)
@@ -404,7 +646,7 @@ def _parser(mapping=False):
     parser.add_argument(
         "--save-checkpoints",
         action="store_true",
-        help="Save a checkpoint for each completed sweep run.",
+        help="Save every run checkpoint; default 2D maps save first-repeat checkpoints and samples.",
     )
     parser.add_argument("--dry-run", action="store_true")
     return parser
@@ -423,6 +665,7 @@ def main(argv=None):
         try:
             _merge_map(
                 args.resume_dir.expanduser().resolve(), args.plot_type, args.plot_axes,
+                args.results_view,
             )
         except ValueError as error:
             parser.error(str(error))
@@ -561,7 +804,8 @@ def main(argv=None):
         sweep_dir.mkdir(parents=True, exist_ok=False)
 
     checkpoint_dir = sweep_dir / "checkpoints"
-    if args.save_checkpoints:
+    save_map_plot_artifacts = mapping and (args.plot_type or "2d") == "2d"
+    if args.save_checkpoints or save_map_plot_artifacts:
         checkpoint_dir.mkdir(parents=True, exist_ok=True)
     prefix = "sweep_map" if mapping else "sweep"
     suffix = f"_task_{args.task_index:04d}" if mapping and args.task_count > 1 else ""
@@ -579,6 +823,7 @@ def main(argv=None):
             saved_config["task_count"] = 1
         saved_config.setdefault("plot_type", "2d")
         saved_config.setdefault("plot_axes", None)
+        saved_config.setdefault("results_view", "summary")
         if saved_config != config:
             parser.error("Sweep settings differ from the saved configuration")
         if saved_config != json.loads(config_path.read_text()):
@@ -655,10 +900,16 @@ def main(argv=None):
                 run_arguments = _arguments(
                     args,
                     model,
-                    checkpoint_dir if args.save_checkpoints else sweep_dir,
+                    checkpoint_dir
+                    if args.save_checkpoints or (save_map_plot_artifacts and repeat == 1)
+                    else sweep_dir,
                     settings,
                     tag,
                     seed,
+                    save_checkpoint=args.save_checkpoints
+                    or (save_map_plot_artifacts and repeat == 1),
+                    save_generated_samples=save_map_plot_artifacts
+                    and (args.save_checkpoints or repeat == 1),
                 )
                 run_description = (
                     f"samples={settings['max_samples']}, epochs={settings['epochs']}, "
@@ -718,6 +969,9 @@ def main(argv=None):
                     "seed": seed,
                     **settings,
                     "wasserstein_distance": result["wasserstein_distance"],
+                    "potential_energy_wasserstein_distance": (
+                        result["potential_energy_wasserstein_distance"]
+                    ),
                     "wasserstein_method": result["wasserstein_method"],
                     "checkpoint": result["checkpoint"],
                 }
@@ -739,6 +993,8 @@ def main(argv=None):
                     print(
                         f"[{completed}/{total}] {run_description}, repeat={repeat}: "
                         f"W2={result['wasserstein_distance']}; "
+                        f"potential-energy W2="
+                        f"{result['potential_energy_wasserstein_distance']}; "
                         f"run {timedelta(seconds=round(time.monotonic() - run_started))}; "
                         f"elapsed {timedelta(seconds=round(elapsed))}; ETA {remaining}",
                         flush=True,
@@ -746,7 +1002,10 @@ def main(argv=None):
     except KeyboardInterrupt:
         elapsed, eta = update_status("paused")
         if rows and (not mapping or args.task_count == 1):
-            _summarize(rows, sweep_dir, mapping, args.plot_type or "2d", args.plot_axes)
+            _summarize(
+                rows, sweep_dir, mapping, args.plot_type or "2d", args.plot_axes,
+                args.results_view or "summary",
+            )
         remaining = str(timedelta(seconds=round(eta))) if eta is not None else "unknown"
         print(
             f"\nPaused after {completed}/{total} runs. The active run restarts when resumed. "
@@ -767,7 +1026,11 @@ def main(argv=None):
     else:
         figures = _summarize(
             rows, sweep_dir, mapping, args.plot_type or "2d", args.plot_axes,
+            args.results_view or "summary", include_result_plots=mapping,
         )
+        if mapping:
+            log_path = _log_best_map(sweep_dir, model, args.wasserstein_method)
+            print(f"Prediction log: {log_path}")
         print(f"Summary: {sweep_dir / f'{prefix}_summary.csv'}")
         for figure in figures:
             print(f"Figure: {figure}")

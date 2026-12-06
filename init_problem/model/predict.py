@@ -1,5 +1,6 @@
 import argparse
 import csv
+import json
 from datetime import datetime
 from pathlib import Path
 
@@ -12,7 +13,11 @@ from MD.potentials import CHAIN_PERIOD, compute_potential as potential
 #from ..MD.potentials import CHAIN_PERIOD, compute_potential as potential
 from .data import STATE_DIM, evenly_spaced_indices, get_chain_geometry
 from .model_2D import DEVICE, SIGMA_MIN
-from .prob_distance import prepare_wasserstein_samples, wasserstein_distance
+from .prob_distance import (
+    prepare_wasserstein_samples,
+    wasserstein_2_1d,
+    wasserstein_distance,
+)
 
 
 LOG_FIELDS = ["timestamp",
@@ -25,10 +30,14 @@ LOG_FIELDS = ["timestamp",
     "histogram_marginal_hellinger",
     "histogram_joint_hellinger",
     "wasserstein_distance",
+    "potential_energy_wasserstein_distance",
     "wasserstein_method",
     "reference_crossing_rate",
     "generated_crossing_rate",
     "device",
+    "record_type",
+    "best_parameters",
+    "repeats",
 ]
 
 
@@ -255,6 +264,43 @@ def calculate_wasserstein_comparison(
     return distance, data_val, data_predict
 
 
+def calculate_potential_energy_wasserstein(
+    validation_samples,
+    generated_samples,
+    potential_type,
+    barrier_amplitude=0.0,
+    barrier_width=0.25,
+    well_amplitude=3.0,
+    period=CHAIN_PERIOD,
+    n_cells=8,
+):
+    validation_samples = np.asarray(validation_samples)
+    generated_samples = np.asarray(generated_samples)
+    if (
+        validation_samples.ndim != 2 or validation_samples.shape[1] < 2
+        or generated_samples.ndim != 2 or generated_samples.shape[1] < 2
+        or not len(validation_samples) or not len(generated_samples)
+    ):
+        raise ValueError("Potential-energy Wasserstein requires non-empty 2D samples")
+    validation_energy = potential(
+        validation_samples[:, 0], validation_samples[:, 1], potential_type,
+        barrier_amplitude=barrier_amplitude,
+        barrier_width=barrier_width,
+        well_amplitude=well_amplitude,
+        period=period,
+        n_cells=n_cells,
+    )
+    generated_energy = potential(
+        generated_samples[:, 0], generated_samples[:, 1], potential_type,
+        barrier_amplitude=barrier_amplitude,
+        barrier_width=barrier_width,
+        well_amplitude=well_amplitude,
+        period=period,
+        n_cells=n_cells,
+    )
+    return wasserstein_2_1d(validation_energy, generated_energy)
+
+
 def _plot_wasserstein_panel(ax, validation, generated, distance, method):
     ax.scatter(
         validation[:, 0], validation[:, 1], marker="+", color="tab:blue",
@@ -286,6 +332,7 @@ def log_prediction(
     wasserstein_method="sliced",
     reference_crossing_rate=None,
     generated_crossing_rate=None,
+    potential_energy_wasserstein_distance=None,
 ):
     """Append run metadata and register older PNGs without known metadata.
 
@@ -293,6 +340,7 @@ def log_prediction(
     maximally different. Marginal distance averages the per-coordinate
     histograms; joint distance compares the full multivariate histogram.
     Wasserstein-2 is measured in the input sample coordinates.
+    Potential-energy Wasserstein-2 compares validation and generated V(x,y) samples.
     """
     output_path = Path(output_path)
     log_path = output_path.parent / "prediction_log.csv"
@@ -326,10 +374,14 @@ def log_prediction(
                     "histogram_marginal_hellinger": "",
                     "histogram_joint_hellinger": "",
                     "wasserstein_distance": "",
+                    "potential_energy_wasserstein_distance": "",
                     "wasserstein_method": "",
                     "reference_crossing_rate": "",
                     "generated_crossing_rate": "",
                     "device": "",
+                    "record_type": "existing_png",
+                    "best_parameters": "",
+                    "repeats": "",
                 }
             )
 
@@ -361,6 +413,10 @@ def log_prediction(
                     "" if wasserstein_distance_value is None
                     else f"{wasserstein_distance_value:.8f}"
                 ),
+                "potential_energy_wasserstein_distance": (
+                    "" if potential_energy_wasserstein_distance is None
+                    else f"{potential_energy_wasserstein_distance:.8f}"
+                ),
                 "wasserstein_method": (
                     "" if wasserstein_distance_value is None else wasserstein_method
                 ),
@@ -373,9 +429,46 @@ def log_prediction(
                     else f"{generated_crossing_rate:.8f}"
                 ),
                 "device": device,
+                "record_type": "prediction",
+                "best_parameters": "",
+                "repeats": "",
             }
         )
 
+    _write_prediction_log(log_path, existing_rows)
+    return log_path
+
+
+def log_sweep_summary(
+    output_directory, model_version, parameters, distance, method, repeats,
+):
+    log_path = Path(output_directory) / "prediction_log.csv"
+    existing_rows = []
+    if log_path.exists():
+        with log_path.open(newline="", encoding="utf-8") as log_file:
+            reader = csv.DictReader(line for line in log_file if not line.startswith("#"))
+            if reader.fieldnames and "png" in reader.fieldnames:
+                existing_rows = [
+                    {field: row.get(field, "") for field in LOG_FIELDS}
+                    for row in reader
+                ]
+    existing_rows = [row for row in existing_rows if row["record_type"] != "sweep_best"]
+    existing_rows.append({
+        "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "png": "",
+        "model_version": model_version,
+        "sampling_config": "Full-factorial sweep minimum",
+        "wasserstein_distance": f"{distance:.8f}",
+        "wasserstein_method": method,
+        "record_type": "sweep_best",
+        "best_parameters": json.dumps(parameters, sort_keys=True),
+        "repeats": str(repeats),
+    })
+    _write_prediction_log(log_path, existing_rows)
+    return log_path
+
+
+def _write_prediction_log(log_path, rows):
     with log_path.open("w", newline="", encoding="utf-8") as log_file:
         log_file.write(
             "# histogram_marginal_hellinger: mean per-coordinate Hellinger distance "
@@ -384,13 +477,14 @@ def log_prediction(
             "multivariate histograms; 0=identical, 1=maximal.\n"
             "# wasserstein_distance: Wasserstein-2 distance between validation "
             "and generated samples; method is recorded in wasserstein_method.\n"
+            "# potential_energy_wasserstein_distance: exact empirical W2 between "
+            "validation and generated potential-energy samples.\n"
             "# crossing_rate: basin-label changes per unit of physical MD time; "
             "defined for trajectory-model runs only.\n"
         )
         writer = csv.DictWriter(log_file, fieldnames=LOG_FIELDS)
         writer.writeheader()
-        writer.writerows(existing_rows)
-    return log_path
+        writer.writerows(rows)
 
 
 #plotting
@@ -1289,6 +1383,8 @@ def plot_results_legacy(
     md_time=None,
     stop_time=None,
     n_cells=8,
+    potential_energy_wasserstein_distance=None,
+    validation_samples=None,
 ):
     if model_type not in {"diffusion", "flow"}:
         raise ValueError(f"Unsupported model type for plotting: {model_type}")
@@ -1297,10 +1393,15 @@ def plot_results_legacy(
     model_label = model_type.title()
     true_samples = np.asarray(true_samples)
     generated = np.asarray(generated)
+    if validation_samples is None:
+        raise ValueError("Potential-energy histogram requires validation samples")
+    validation_samples = np.asarray(validation_samples)
     if (
         true_samples.ndim != 2 or true_samples.shape[1] < 2
         or generated.ndim != 2 or generated.shape[1] < 2
         or not len(true_samples) or not len(generated)
+        or validation_samples.ndim != 2 or validation_samples.shape[1] < 2
+        or not len(validation_samples)
     ):
         raise ValueError("Plotting requires non-empty 2D reference and generated samples")
     plot_samples = true_samples[::max(1, len(true_samples) // 200_000)]
@@ -1368,33 +1469,38 @@ def plot_results_legacy(
     )
     axes[0, 1].set_xlabel("x")
     axes[0, 1].set_ylabel("y")
+    validation_energy = potential(
+        validation_samples[:, 0], validation_samples[:, 1], potential_type,
+        barrier_amplitude=barrier_amplitude, barrier_width=barrier_width,
+        well_amplitude=well_amplitude, period=period, n_cells=n_cells,
+    )
+    generated_energy = potential(
+        generated[:, 0], generated[:, 1], potential_type,
+        barrier_amplitude=barrier_amplitude, barrier_width=barrier_width,
+        well_amplitude=well_amplitude, period=period, n_cells=n_cells,
+    )
+    if potential_energy_wasserstein_distance is None:
+        raise ValueError(
+            "Potential-energy W2 requires a value calculated from validation samples"
+        )
     axes[1, 0].hist(
-        potential(
-            true_samples[:, 0], true_samples[:, 1], potential_type,
-            barrier_amplitude=barrier_amplitude, barrier_width=barrier_width,
-            well_amplitude=well_amplitude,
-            period=period,
-            n_cells=n_cells,
-        ),
+        validation_energy,
         bins=40,
         density=True,
         alpha=0.65,
         color="tab:blue",
-        label="Training MD",
+        label="Validation MD",
     )
     axes[1, 0].hist(
-        potential(
-            generated[:, 0], generated[:, 1], potential_type,
-            barrier_amplitude=barrier_amplitude, barrier_width=barrier_width,
-            well_amplitude=well_amplitude,
-            period=period,
-            n_cells=n_cells,
-        ),
+        generated_energy,
         bins=40,
         density=True,
         alpha=0.5,
         color="tab:orange",
-        label=f"{model_label} predictions",
+        label=(
+            f"{model_label} predictions "
+            f"(validation-energy W2={potential_energy_wasserstein_distance:.4g})"
+        ),
     )
     axes[1, 0].set_title(
         f"{potential_type} potential energy: MD vs {model_label}",
@@ -1522,6 +1628,8 @@ def plot_results(
     wasserstein_generated=None,
     wasserstein_distance_value=None,
     wasserstein_method="sliced",
+    potential_energy_wasserstein_distance=None,
+    validation_samples=None,
 ):
     if results_view not in RESULTS_VIEWS:
         raise ValueError(f"Unsupported results view: {results_view}")
@@ -1543,6 +1651,8 @@ def plot_results(
             md_time=md_time,
             stop_time=stop_time,
             n_cells=n_cells,
+            potential_energy_wasserstein_distance=potential_energy_wasserstein_distance,
+            validation_samples=validation_samples,
         )
 
     panels = (
@@ -1647,35 +1757,52 @@ def plot_results(
 
     ax = axes_by_panel.get("potential-energy")
     if ax is not None:
+        if validation_samples is None:
+            raise ValueError("Potential-energy histogram requires validation samples")
+        validation_samples = np.asarray(validation_samples)
+        if (
+            validation_samples.ndim != 2 or validation_samples.shape[1] < 2
+            or not len(validation_samples)
+        ):
+            raise ValueError("Potential-energy histogram requires non-empty 2D validation samples")
+        validation_energy = potential(
+            validation_samples[:, 0], validation_samples[:, 1], potential_type,
+            barrier_amplitude=barrier_amplitude,
+            barrier_width=barrier_width,
+            well_amplitude=well_amplitude,
+            period=period,
+            n_cells=n_cells,
+        )
+        generated_energy = potential(
+            generated[:, 0], generated[:, 1], potential_type,
+            barrier_amplitude=barrier_amplitude,
+            barrier_width=barrier_width,
+            well_amplitude=well_amplitude,
+            period=period,
+            n_cells=n_cells,
+        )
+        if potential_energy_wasserstein_distance is None:
+            raise ValueError(
+                "Potential-energy W2 requires a value calculated from validation samples"
+            )
         ax.hist(
-            potential(
-                true_samples[:, 0], true_samples[:, 1], potential_type,
-                barrier_amplitude=barrier_amplitude,
-                barrier_width=barrier_width,
-                well_amplitude=well_amplitude,
-                period=period,
-                n_cells=n_cells,
-            ),
+            validation_energy,
             bins=40,
             density=True,
             alpha=0.65,
             color="tab:blue",
-            label="Training MD",
+            label="Validation MD",
         )
         ax.hist(
-            potential(
-                generated[:, 0], generated[:, 1], potential_type,
-                barrier_amplitude=barrier_amplitude,
-                barrier_width=barrier_width,
-                well_amplitude=well_amplitude,
-                period=period,
-                n_cells=n_cells,
-            ),
+            generated_energy,
             bins=40,
             density=True,
             alpha=0.5,
             color="tab:orange",
-            label=f"{model_type.title()} predictions",
+            label=(
+                f"{model_type.title()} predictions "
+                f"(validation-energy W2={potential_energy_wasserstein_distance:.4g})"
+            ),
         )
         ax.set_title(f"{potential_type} potential energy")
         ax.set_xlabel("Potential energy $V(x,y)$")
@@ -1816,6 +1943,7 @@ def plot_checkpoint(
     generated_samples=None,
     results_view="summary",
     wasserstein_method="sliced",
+    results_output_path=None,
 ):
     from .checkpoint import (
         checkpoint_settings,
@@ -2134,7 +2262,11 @@ def plot_checkpoint(
                 objective=objective,
                 model=model_name,
             )
-        result_output = output_dir / f"{run_name}_samples.png"
+        result_output = (
+            Path(results_output_path) if results_output_path is not None
+            else output_dir / f"{run_name}_samples.png"
+        )
+        result_output.parent.mkdir(parents=True, exist_ok=True)
         if objective in {"condition", "AdaLN"}:
             reference_time = np.broadcast_to(
                 times[None, :], (len(trajectory_indices), len(times)),
@@ -2220,9 +2352,28 @@ def plot_checkpoint(
         mean = torch.as_tensor(settings["mean"], dtype=torch.float32, device=DEVICE)
         std = torch.as_tensor(settings["std"], dtype=torch.float32, device=DEVICE)
         using_saved_samples = generated_path.exists() and not resample
+        saved_wasserstein = None
         if using_saved_samples:
             with np.load(generated_path) as data:
                 generated = data["generated"]
+                comparison_fields = {
+                    "wasserstein_validation",
+                    "wasserstein_generated",
+                    "wasserstein_distance_value",
+                    "wasserstein_method",
+                }
+                present_fields = comparison_fields.intersection(data.files)
+                if present_fields and present_fields != comparison_fields:
+                    raise ValueError(
+                        f"Incomplete saved Wasserstein comparison in {generated_path}"
+                    )
+                if present_fields:
+                    saved_wasserstein = {
+                        "validation": data["wasserstein_validation"].copy(),
+                        "generated": data["wasserstein_generated"].copy(),
+                        "distance": float(data["wasserstein_distance_value"]),
+                        "method": str(data["wasserstein_method"].item()),
+                    }
         elif model_name == "diffusion":
             generated = sample_score(
                 model,
@@ -2272,25 +2423,54 @@ def plot_checkpoint(
             raise ValueError("Checkpoint holdout_fraction must be between 0 and 1")
         holdout_count = max(1, int(round(len(true_samples) * holdout_fraction)))
         holdout_indices = evenly_spaced_indices(len(true_samples), holdout_count)
-        validation_data = true_samples[holdout_indices].copy()
+        validation_energy_samples = true_samples[holdout_indices].copy()
+        validation_data = validation_energy_samples.copy()
         if potential_type == "chain":
             validation_data[:, 0] = (
                 np.remainder(validation_data[:, 0], period) / period
             )
+        potential_energy_wasserstein_distance = (
+            calculate_potential_energy_wasserstein(
+                validation_energy_samples,
+                generated,
+                potential_type,
+                barrier_amplitude=barrier_amplitude,
+                barrier_width=barrier_width,
+                well_amplitude=well_amplitude,
+                period=period,
+                n_cells=n_cells,
+            )
+        )
         wasserstein_validation = wasserstein_generated = None
         wasserstein_distance_value = None
         if results_view in {"summary", "wasserstein"}:
-            (
-                wasserstein_distance_value,
-                wasserstein_validation,
-                wasserstein_generated,
-            ) = calculate_wasserstein_comparison(
-                validation_data,
-                generated,
-                x_period=period if potential_type == "chain" else None,
-                method=wasserstein_method,
-            )
-        result_output = output_dir / f"{run_name}_samples.png"
+            if saved_wasserstein is not None:
+                wasserstein_validation = saved_wasserstein["validation"]
+                wasserstein_generated = saved_wasserstein["generated"]
+                wasserstein_distance_value = (
+                    saved_wasserstein["distance"]
+                    if saved_wasserstein["method"] == wasserstein_method
+                    else wasserstein_distance(
+                        wasserstein_validation, wasserstein_generated,
+                        method=wasserstein_method,
+                    )
+                )
+            else:
+                (
+                    wasserstein_distance_value,
+                    wasserstein_validation,
+                    wasserstein_generated,
+                ) = calculate_wasserstein_comparison(
+                    validation_data,
+                    generated,
+                    x_period=period if potential_type == "chain" else None,
+                    method=wasserstein_method,
+                )
+        result_output = (
+            Path(results_output_path) if results_output_path is not None
+            else output_dir / f"{run_name}_samples.png"
+        )
+        result_output.parent.mkdir(parents=True, exist_ok=True)
         plot_results(
             true_samples,
             generated,
@@ -2308,14 +2488,17 @@ def plot_checkpoint(
             stop_time=stop_time,
             n_cells=n_cells,
             results_view=results_view,
+            validation_samples=validation_energy_samples,
             wasserstein_validation=wasserstein_validation,
             wasserstein_generated=wasserstein_generated,
             wasserstein_distance_value=wasserstein_distance_value,
             wasserstein_method=wasserstein_method,
+            potential_energy_wasserstein_distance=potential_energy_wasserstein_distance,
         )
         if resample or not generated_path.exists():
             np.savez_compressed(generated_path, generated=generated)
     print(f"Prediction plot saved to {result_output}")
+    return result_output
 
 
 def main():

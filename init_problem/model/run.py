@@ -28,6 +28,7 @@ from .model_2D import (
 from .predict import (
     RESULTS_VIEWS,
     calculate_wasserstein_comparison,
+    calculate_potential_energy_wasserstein,
     calculate_einstein_diffusion,
     calculate_kramers_rate,
     histogram_distances,
@@ -142,6 +143,11 @@ def run_training_and_eval(
         "--sweep-run",
         action="store_true",
         help="Skip plots and diagnostics for sweep orchestration.",
+    )
+    parser.add_argument(
+        "--save-generated-samples",
+        action="store_true",
+        help=argparse.SUPPRESS,
     )
     parser.add_argument(
         "--prediction-dir",
@@ -439,10 +445,31 @@ def run_training_and_eval(
         x_period=args.period if potential_type == "chain" else None,
         method=args.wasserstein_method,
     )
-    if not args.sweep_run:
+    potential_energy_wasserstein_distance = calculate_potential_energy_wasserstein(
+        validation_data,
+        generated,
+        potential_type,
+        barrier_amplitude=barrier_amplitude,
+        barrier_width=barrier_width,
+        well_amplitude=well_amplitude,
+        period=args.period,
+        n_cells=n_cells,
+    )
+    if args.save_generated_samples:
+        np.savez_compressed(
+            prediction_dir / f"{run_name}_generated.npz",
+            generated=generated,
+            wasserstein_validation=wasserstein_validation,
+            wasserstein_generated=wasserstein_generated,
+            wasserstein_distance_value=wasserstein_distance_value,
+            wasserstein_method=args.wasserstein_method,
+            potential_energy_wasserstein_distance=potential_energy_wasserstein_distance,
+        )
+    elif not args.sweep_run:
         np.savez_compressed(
             prediction_dir / f"{run_name}_generated.npz", generated=generated,
         )
+    if not args.sweep_run:
         plot_results(
             true_samples,
             generated,
@@ -460,10 +487,12 @@ def run_training_and_eval(
             std=std,
             md_time=plot_md_time,
             results_view=args.results_view,
+            validation_samples=validation_data,
             wasserstein_validation=wasserstein_validation,
             wasserstein_generated=wasserstein_generated,
             wasserstein_distance_value=wasserstein_distance_value,
             wasserstein_method=args.wasserstein_method,
+            potential_energy_wasserstein_distance=potential_energy_wasserstein_distance,
         )
         plot_training_loss(
             loss_history, loss_output,
@@ -480,6 +509,7 @@ def run_training_and_eval(
             histogram_joint_hellinger=joint_distance,
             wasserstein_distance_value=wasserstein_distance_value,
             wasserstein_method=args.wasserstein_method,
+            potential_energy_wasserstein_distance=potential_energy_wasserstein_distance,
         )
     print(f"Device: {DEVICE}")
     if not args.sweep_run:
@@ -491,6 +521,10 @@ def run_training_and_eval(
     print(
         f"Wasserstein-2 distance ({args.wasserstein_method}): "
         f"{wasserstein_distance_value:.5f}"
+    )
+    print(
+        "Validation potential-energy Wasserstein-2 distance: "
+        f"{potential_energy_wasserstein_distance:.5f}"
     )
     if not args.sweep_run:
         print(f"Visualization saved as '{output.resolve()}'")
@@ -506,6 +540,7 @@ def run_training_and_eval(
     return {
         "wasserstein_method": args.wasserstein_method,
         "wasserstein_distance": wasserstein_distance_value,
+        "potential_energy_wasserstein_distance": potential_energy_wasserstein_distance,
         "checkpoint": str(checkpoint_path.resolve()) if checkpoint_path is not None else "",
     }
 

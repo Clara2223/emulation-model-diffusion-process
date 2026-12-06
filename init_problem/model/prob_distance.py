@@ -2,6 +2,45 @@ import numpy as np
 import torch
 
 
+def wasserstein_2_1d(reference, generated):
+    """Calculate exact W2 between two equally weighted 1D empirical samples."""
+    reference = np.asarray(reference, dtype=np.float64)
+    generated = np.asarray(generated, dtype=np.float64)
+    if (
+        reference.ndim != 1
+        or generated.ndim != 1
+        or not len(reference)
+        or not len(generated)
+        or not np.isfinite(reference).all()
+        or not np.isfinite(generated).all()
+    ):
+        raise ValueError("1D Wasserstein-2 requires non-empty finite sample arrays")
+
+    reference = np.sort(reference)
+    generated = np.sort(generated)
+    reference_index = generated_index = 0
+    left = squared_distance = 0.0
+    reference_count = len(reference)
+    generated_count = len(generated)
+    while reference_index < reference_count and generated_index < generated_count:
+        reference_end = (reference_index + 1) * generated_count
+        generated_end = (generated_index + 1) * reference_count
+        if reference_end <= generated_end:
+            right = (reference_index + 1) / reference_count
+        else:
+            right = (generated_index + 1) / generated_count
+        squared_distance += (
+            (right - left)
+            * (reference[reference_index] - generated[generated_index]) ** 2
+        )
+        left = right
+        if reference_end <= generated_end:
+            reference_index += 1
+        if generated_end <= reference_end:
+            generated_index += 1
+    return float(np.sqrt(max(squared_distance, 0.0)))
+
+
 def prepare_wasserstein_samples(validation_data, generated, x_period=None):
     """Return validation and generated positions as 2D NumPy point clouds."""
     if torch.is_tensor(validation_data):
