@@ -63,7 +63,9 @@ The MD plot uses six panels, including an all-sample count heatmap, selected
 trajectory paths, and split time-series views. Existing MD archives only store
 samples from burn-in onward, so their pre-burn-in panel explicitly reports that
 the requested samples are unavailable; the later panel uses the archive's full
-saved `md_time` interval.
+saved `md_time` interval. In new archives, the final panel uses MD step numbers
+from the burn-in step through the last saved step; the preceding panel remains
+in physical MD time.
 
 The plotted potential is read from the dataset metadata. Older archives without this metadata are identified from their filename (`chain` or `double_well`); unrecognized names raise an error instead of silently plotting the wrong potential. H-barrier plots use the saved ridge amplitude and width.
 
@@ -92,14 +94,14 @@ python -m init_problem.model.run_3D --data path/to/archive_with_initial_position
 Generate a double-well trajectory with an amplitude chosen for a target transition count:
 
 ```bash
-python -m MD.MD_sim --dimension 3 --n-trajectories 4 --potential double-well --target-transitions-half 1
+python -m MD.MD_sim --dimension 3 --n-trajectories 4 --potential double-well --well-width 0.7 --target-transitions-half 1
 ```
 
 The integrator advances every MD step but stores one frame every 10 steps (`save_stride=10`); `md_time` records the physical time for each saved frame. The 3D mode stores x, y, and normalized time in `positions`, while `md_time` retains physical time; the condition model uses the physical `md_time` array and the separately saved `initial_positions`.
 
-The MD simulator has one `double-well` potential type. Choose exactly one amplitude mode: `--target-transitions-half N` estimates the Gaussian-well amplitude using harmonic TST for N expected transitions in the first half of production, while `--well-amplitude A` sets a fixed amplitude. The estimated transition count is approximate, not guaranteed. If neither option is supplied, the amplitude is 3. The same options can be used with `--potential chain`; target-based amplitude selection for the chain uses the harmonic double-well TST estimate.
+The MD simulator has one `double-well` potential type. `--well-width W` sets the Gaussian width in both dimensions (default 0.5) and is saved with the archive for plotting. Choose an amplitude mode: `--target-transitions-half N` estimates the Gaussian-well amplitude using harmonic TST for N expected transitions in the first half of production, while `--well-amplitude A` sets a fixed amplitude. The width is also used in the TST estimate. The estimated transition count is approximate, not guaranteed. If neither amplitude option is supplied, the amplitude is 3. The same options can be used with `--potential chain`; target-based amplitude selection for the chain uses the harmonic double-well TST estimate.
 
-For a chain, `--n-cells` sets the number of repeated cells, with two wells per cell. The default is 8 cells (16 wells) spread over the 16-unit periodic box. For example, use `--potential chain --n-cells 6` for 12 wells. The archive stores its `box_length` and `n_cells`; the model runners read these values so the period and plotted potential match the generated data. Older archives without geometry metadata retain the legacy period-32, 8-cell defaults. New archive names include the amplitude (rounded to at most two decimal places) and, for chains, the cell count.
+For a chain, `--n-cells` sets the number of repeated cells, with two wells per cell. The default is 8 cells (16 wells) spread over the 16-unit periodic box. For example, use `--potential chain --n-cells 6` for 12 wells. The archive stores its `box_length`, `n_cells`, and `well_width`; the MD plot uses the saved width, defaulting to 0.5 for older archives. Model runners read the chain geometry metadata so the period matches the generated data. Older archives without geometry metadata retain the legacy period-32, 8-cell defaults. New archive names include the width, amplitude (rounded to at most two decimal places), and, for chains, the cell count.
 
 In both the 2D and 3D runners, `--max-samples` caps how many training examples are used. If the cap is smaller than the archive, examples are first selected at even intervals across the chronological data; if the cap covers the archive, all frames are used. Only after this selection are examples shuffled for the deterministic train/validation split. Condition training keeps each selected position paired with its physical time and trajectory's initial position. Training reserves 10% of the selected examples for validation. Diffusion training samples `tau` uniformly from `[1e-6, 1)` and sets `sigma_tau = sigma_min * (sigma_max / sigma_min)**tau`, with `sigma_min=0.02` and `sigma_max=1`. It then forms `X_tau = Z + sigma_tau * E`; `sigma_tau` is the noise scale used by the score model. The 2D trainer reuses fixed validation noise and `tau` so its curve is comparable across epochs. The loss plot contains both training and validation loss by epoch. Diffusion generation separately uses a descending discrete sigma schedule for its Euler-Maruyama Langevin updates.
 

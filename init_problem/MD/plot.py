@@ -44,6 +44,7 @@ def plot_simulation(
         all_energies = np.asarray(archive["energy"])
         potential_type = str(archive["potential_type"].item())
         well_amplitude = float(archive["well_amplitude"])
+        well_width = float(archive["well_width"]) if "well_width" in archive else 0.5
         n_cells = int(archive["n_cells"]) if "n_cells" in archive else 8
         saved_box_length = float(archive["box_length"]) if "box_length" in archive else 32.0
         md_time = (
@@ -51,6 +52,7 @@ def plot_simulation(
             if "md_time" in archive
             else np.arange(positions.shape[1], dtype=float)
         )
+        saved_dt = float(archive["dt"].item()) if "dt" in archive else None
 
     if positions.ndim != 3 or positions.shape[2] < 2:
         raise ValueError("positions must have shape (trajectories, frames, at least 2)")
@@ -108,7 +110,7 @@ def plot_simulation(
     X, Y = np.meshgrid(x_grid, y_grid)
     Z_pot = compute_potential(
         X, Y, potential_type, period=box_length or 32.0,
-        well_amplitude=well_amplitude, n_cells=n_cells,
+        well_amplitude=well_amplitude, well_width=well_width, n_cells=n_cells,
     )
     contour = ax1.contour(X, Y, Z_pot, levels=12, cmap="Greys", alpha=0.5)
     ax1.clabel(contour, inline=True, fontsize=8)
@@ -188,7 +190,7 @@ def plot_simulation(
     x_line = np.linspace(x_min, x_max, 300)
     v_slice = compute_potential(
         x_line, np.zeros_like(x_line), potential_type, period=box_length or 32.0,
-        well_amplitude=well_amplitude, n_cells=n_cells,
+        well_amplitude=well_amplitude, well_width=well_width, n_cells=n_cells,
     )
     ax4_twin.plot(x_line, v_slice, color="black", lw=2, linestyle="--", label="$V(x, 0)$")
     ax4.set_title("Marginal Distribution $p(x)$ & Energy Barrier")
@@ -236,11 +238,16 @@ def plot_simulation(
 
     # --- Full saved trajectory, with total MD transition count ---
     ax6 = fig.add_subplot(gs[2, 1])
+    md_steps = (
+        np.rint(md_time / saved_dt).astype(np.int64)
+        if saved_dt is not None else None
+    )
+    ax6_x = md_steps if md_steps is not None else md_time
     time_series_stride = max(
         1, (len(md_time) + MAX_PLOT_POINTS - 1) // MAX_PLOT_POINTS
     )
     ax6.plot(
-        md_time[::time_series_stride],
+        ax6_x[::time_series_stride],
         x_traj_single[::time_series_stride],
         label="x(t)",
         color="indigo",
@@ -248,7 +255,7 @@ def plot_simulation(
         lw=0.8,
     )
     ax6.plot(
-        md_time[::time_series_stride],
+        ax6_x[::time_series_stride],
         y_traj_single[::time_series_stride],
         label="y(t)",
         color="mediumseagreen",
@@ -262,10 +269,17 @@ def plot_simulation(
         n_cells=n_cells,
     )
     ax6.set_title(
-        f"Trajectory {selected_ids[0]} over all saved MD times"
+        f"Trajectory {selected_ids[0]} over all saved "
+        f"{'MD steps' if md_steps is not None else 'MD times'}"
     )
-    ax6.set_xlabel("MD time")
+    ax6.set_xlabel("MD step" if md_steps is not None else "MD time")
     ax6.set_ylabel("Position Coordinates")
+    if len(ax6_x) > 1:
+        ax6.set_xlim(ax6_x[0], ax6_x[-1])
+        ticks = ax6.get_xticks()
+        ticks = ticks[(ticks >= ax6_x[0]) & (ticks <= ax6_x[-1])]
+        ax6.set_xticks(np.unique(np.concatenate(([ax6_x[0]], ticks, [ax6_x[-1]]))))
+        ax6.ticklabel_format(style="plain", axis="x", useOffset=False)
     ax6.legend(
         loc="upper right",
         fontsize=8,

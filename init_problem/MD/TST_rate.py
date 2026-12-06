@@ -115,7 +115,15 @@ def harmonic_tst(amplitude=3.0, kBT=0.4, mass=1.0, well_width=0.5, confinement=0
 
 def _solve_amplitude(target, rate_target, parameters):
     fn = lambda amplitude: harmonic_tst(**(parameters | {"amplitude": amplitude}))[0 if rate_target else 1]
-    lo, hi = 0.1, 1.0
+    well_width = parameters["well_width"]
+    if well_width >= 1:
+        raise ValueError("Potential has no first-order saddle at x=0 for well_width >= 1")
+    saddle_threshold = (
+        parameters["confinement"] * well_width**4
+        / (2 * np.exp(-0.5 / well_width**2) * (1 - well_width**2))
+    )
+    lo = max(0.1, saddle_threshold * 2)
+    hi = max(1.0, lo * 2)
     base = fn(lo)
     if (target > base if rate_target else target < base):
         raise ValueError("Target is outside the range of this Gaussian-well potential")

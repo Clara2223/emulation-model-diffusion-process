@@ -34,6 +34,10 @@ def main():
     parser.add_argument("--burn-in", type=int, default=50_000)
     parser.add_argument("--init_pos", type=int, default=-1.0)
     parser.add_argument(
+        "--well-width", type=float, default=0.5,
+        help="Gaussian well width in x and y (default: 0.5).",
+    )
+    parser.add_argument(
         "--n-cells", type=int, default=8,
         help="Number of repeated cells in the periodic chain (two wells per cell; default: 8).",
     )
@@ -55,6 +59,8 @@ def main():
         parser.error("--n-trajectories must be positive")
     if args.n_cells < 1:
         parser.error("--n-cells must be positive")
+    if not np.isfinite(args.well_width) or args.well_width <= 0:
+        parser.error("--well-width must be finite and positive")
     if args.well_amplitude is not None and args.well_amplitude <= 0:
         parser.error("--well-amplitude must be positive")
     if args.target_transitions_half is not None and args.target_transitions_half <= 0:
@@ -67,7 +73,7 @@ def main():
     np.random.seed(3)
     dt, mass, gamma, kBT = 0.005, 1.0, 1.0, 0.4
     n_steps, burn_in = args.n_steps, args.burn_in
-    sigma_x, sigma_y = 0.5, 0.5
+    sigma_x = sigma_y = args.well_width
     k_confine = k_y_confinement = 0.2
     well_amplitude = 3.0 if args.well_amplitude is None else args.well_amplitude
     if args.target_transitions_half is not None:
@@ -180,10 +186,12 @@ def main():
     date = datetime.now().strftime("%Y%m%d_%H%M")
     potential_name = args.potential.replace("-", "_")
     amplitude_label = f"{well_amplitude:.2f}".rstrip("0").rstrip(".").replace(".", "p")
+    width_label = f"{args.well_width:.2f}".rstrip("0").rstrip(".").replace(".", "p")
     parameter_name = f"_{n_cells}cells" if is_chain else ""
 
     data_path = args.output_dir / (
-        f"{args.dimension}D_{potential_name}{parameter_name}_wellA{amplitude_label}_"
+        f"{args.dimension}D_{potential_name}{parameter_name}_wellW{width_label}_"
+        f"wellA{amplitude_label}_"
         f"{scientific_count(n_steps)}steps_"
         f"{scientific_count(burn_in)}burn_{date}.npz"
     )
@@ -196,11 +204,13 @@ def main():
         positions=positions,                 # shape: (n_trajectories, n_saved, 2 or 3)
         initial_positions=initial_positions, # Shape: (n_trajectories, 2)
         md_time=md_time,
+        dt=dt,
         velocities=all_velocities,
         energy=all_energies,
         save_stride=SAVE_EVERY,
         potential_type="double-well" if not is_chain else "chain",
         well_amplitude=A1,
+        well_width=args.well_width,
         n_cells=n_cells,
         box_length=box_length,
     )
