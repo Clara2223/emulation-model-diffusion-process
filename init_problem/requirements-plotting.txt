@@ -1,2 +1,0 @@
-SciencePlots>=2.1
-plotly>=5.18
