@@ -82,6 +82,9 @@ def run_training_and_eval(
     #inputs 
     parser = argparse.ArgumentParser(description="Train a 2D position diffusion or flow model.")
     parser.add_argument("--data", type=Path)
+    parser.add_argument("--evenly-spaced", action="store_true",
+        help="Select evenly spaced samples from the trajectory (default: random)",
+    )
     parser.add_argument(
         "--period", type=float,
         help="Override the chain period (defaults to the data archive's box_length)",
@@ -238,7 +241,10 @@ def run_training_and_eval(
     #data handling: load data train and compute mean/std for normalization
     if loaded_bundle is None:
         train_data, true_samples, positions, times = load_equilibrium_bundle(
-            args.data, args.max_samples, args.diffusion_frames,
+            args.evenly_spaced,
+            args.data,
+            args.max_samples,
+            args.diffusion_frames,
             trajectory=args.trajectory,
         )
     else:

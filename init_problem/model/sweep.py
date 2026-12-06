@@ -7,7 +7,7 @@ import sys
 import time
 from collections import defaultdict
 from datetime import datetime, timedelta
-from itertools import product
+from itertools import combinations, product
 from pathlib import Path
 
 import matplotlib
@@ -30,7 +30,6 @@ RESULT_COLUMNS = [
     "sweep", "parameter", "value", "repeat", "seed", "frozen_hidden_layers",
     "max_samples", "epochs", "wasserstein_distance", "wasserstein_method", "checkpoint",
 ]
-
 def _sample_counts(minimum, maximum, count, scale):
     if minimum < 2 or maximum < minimum or count < 2:
         raise ValueError("Need minimum >= 2, maximum >= minimum, and count >= 2")
@@ -43,39 +42,127 @@ def _sample_counts(minimum, maximum, count, scale):
     return counts.tolist()
 
 #log files
-def _summarize(rows, directory, mapping=False):
+def _plot_map(summary, directory, plot_type, plot_axes):
+    axis_fields = tuple(
+        key for key, value in summary[0].items()
+        if key not in {"repeats", "mean_wasserstein"}
+        and isinstance(value, (int, float, np.number))
+    )
+    pairs = (
+        [tuple(pair) for pair in plot_axes]
+        if plot_axes else list(combinations(axis_fields, 2))
+    )
+    labels = {
+        "max_samples": "Training samples",
+        "epochs": "Epochs",
+        "frozen_hidden_layers": "Frozen hidden layers",
+    }
+    if any(x == y or x not in axis_fields or y not in axis_fields for x, y in pairs):
+        raise ValueError(f"Plot axes must be distinct numeric columns from {', '.join(axis_fields)}")
+    labels = {axis: labels.get(axis, axis.replace("_", " ").title()) for pair in pairs for axis in pair}
+
+    grouped = defaultdict(list)
+    for row in summary:
+        for x, y in pairs:
+            grouped[x, y, row[x], row[y]].append(row["mean_wasserstein"])
+    points = {
+        pair: [
+            (x_value, y_value, float(np.mean(values)))
+            for (x, y, x_value, y_value), values in grouped.items() if (x, y) == pair
+        ]
+        for pair in pairs
+    }
+    scores = [score for pair_points in points.values() for _, _, score in pair_points]
+    limits = (min(scores), max(scores))
+
+    if plot_type == "3d":
+        try:
+            import plotly.graph_objects as go
+        except ImportError as error:
+            raise RuntimeError(
+                "3D sweep plots require Plotly; install init_problem/requirements-plotting.txt"
+            ) from error
+
+        paths = []
+        for (x, y), pair_points in points.items():
+            path = directory / f"sweep_map_{x}_vs_{y}.html"
+            figure = go.Figure(go.Scatter3d(
+                x=[point[0] for point in pair_points],
+                y=[point[1] for point in pair_points],
+                z=[point[2] for point in pair_points],
+                mode="markers",
+                marker={
+                    "size": 5, "color": [point[2] for point in pair_points],
+                    "colorscale": "Viridis", "cmin": limits[0], "cmax": limits[1],
+                    "colorbar": {"title": "Mean Wasserstein distance"},
+                },
+            ))
+            figure.update_layout(
+                title=f"{labels[x]} vs. {labels[y]}",
+                template="simple_white",
+                scene={
+                    "xaxis_title": labels[x], "yaxis_title": labels[y],
+                    "zaxis_title": "Mean Wasserstein distance",
+                },
+            )
+            figure.write_html(path, include_plotlyjs="directory")
+            paths.append(path)
+        return paths
+
+    try:
+        import scienceplots  # noqa: F401
+    except ImportError as error:
+        raise RuntimeError(
+            "2D sweep plots require SciencePlots; install init_problem/requirements-plotting.txt"
+        ) from error
+
+    with plt.style.context(["science", "ieee", "no-latex"]):
+        figure, axes = plt.subplots(
+            1, len(pairs), figsize=(5 * len(pairs), 4.5), squeeze=False,
+            constrained_layout=True,
+        )
+        for axis, (x, y) in zip(axes[0], pairs):
+            pair_points = points[x, y]
+            scatter = axis.scatter(
+                [point[0] for point in pair_points],
+                [point[1] for point in pair_points],
+                c=[point[2] for point in pair_points],
+                cmap="viridis", vmin=limits[0], vmax=limits[1], marker="s", s=65,
+            )
+            axis.set(xlabel=labels[x], ylabel=labels[y], title=f"{labels[x]} vs. {labels[y]}")
+            figure.colorbar(scatter, ax=axis, label="Mean Wasserstein distance")
+        path = directory / "sweep_map.png"
+        figure.savefig(path, dpi=300)
+    plt.close(figure)
+    return [path]
+
+
+def _summarize(rows, directory, mapping=False, plot_type="2d", plot_axes=None):
     if mapping:
+        axis_fields = [
+            field for field in RESULT_COLUMNS
+            if field not in {
+                "sweep", "parameter", "value", "repeat", "seed",
+                "wasserstein_distance", "wasserstein_method", "checkpoint",
+            }
+        ]
         groups = defaultdict(list)
         for row in rows:
-            key = tuple(
-                int(row[key]) for key in ("max_samples", "epochs", "frozen_hidden_layers")
-            )
+            key = tuple(int(row[field]) for field in axis_fields)
             groups[key].append(float(row["wasserstein_distance"]))
         summary = [
             {
-                "max_samples": samples, "epochs": epochs, "frozen_hidden_layers": frozen,
+                **dict(zip(axis_fields, key)),
                 "repeats": len(values), "mean_wasserstein": float(np.mean(values)),
             }
-            for (samples, epochs, frozen), values in sorted(groups.items())
+            for key, values in sorted(groups.items())
         ]
         with (directory / "sweep_map_summary.csv").open("w", newline="") as stream:
             writer = csv.DictWriter(stream, fieldnames=summary[0])
             writer.writeheader()
             writer.writerows(summary)
 
-        figure = plt.figure(figsize=(8, 6), constrained_layout=True)
-        axis = figure.add_subplot(111, projection="3d")
-        points = axis.scatter(
-            [row["max_samples"] for row in summary],
-            [row["epochs"] for row in summary],
-            [row["frozen_hidden_layers"] for row in summary],
-            c=[row["mean_wasserstein"] for row in summary], cmap="viridis",
-        )
-        axis.set(xlabel="Training samples", ylabel="Epochs", zlabel="Frozen hidden layers")
-        figure.colorbar(points, ax=axis, label="Mean Wasserstein-2 distance", shrink=0.7)
-        figure.savefig(directory / "sweep_map.png", dpi=180)
-        plt.close(figure)
-        return
+        return _plot_map(summary, directory, plot_type, plot_axes)
 
     groups = defaultdict(list)
     for row in rows:
@@ -111,6 +198,7 @@ def _summarize(rows, directory, mapping=False):
         axis.grid(True, alpha=0.3)
     figure.savefig(figure_path, dpi=180)
     plt.close(figure)
+    return [figure_path]
 
 
 def _write_json(path, value):
@@ -144,13 +232,15 @@ def _config(args, model, mapping=False):
         if key not in ignored
     }
     config["model"] = model
+    config["plot_type"] = args.plot_type or "2d"
+    config["plot_axes"] = args.plot_axes
     if mapping:
         config["mapping"] = "full_factorial"
         config["task_count"] = args.task_count
     return config
 
 
-def _merge_map(directory):
+def _merge_map(directory, plot_type=None, plot_axes=None):
     config_path = directory / "sweep_map_config.json"
     if not config_path.is_file():
         raise ValueError(f"No task results found in {directory}")
@@ -175,8 +265,14 @@ def _merge_map(directory):
         writer = csv.DictWriter(stream, fieldnames=RESULT_COLUMNS)
         writer.writeheader()
         writer.writerows(rows)
-    _summarize(rows, directory, mapping=True)
+    figures = _summarize(
+        rows, directory, mapping=True,
+        plot_type=plot_type or config.get("plot_type", "2d"),
+        plot_axes=config.get("plot_axes") if plot_axes is None else plot_axes,
+    )
     print(f"Merged {len(rows)} runs in {directory}")
+    for figure in figures:
+        print(f"Figure: {figure}")
 
 
 def _launch_local_workers(argv, args, model):
@@ -276,6 +372,14 @@ def _parser(mapping=False):
     parser.add_argument("--sample-scale", choices=("linear", "log"), default="linear")
     parser.add_argument("--epoch-values", nargs="+", type=int, default=list(range(25, 251, 25)))
     parser.add_argument("--freeze-levels", nargs="+", type=int, default=[0, 1, 2])
+    parser.add_argument(
+        "--plot-type", choices=("2d", "3d"),
+        help="Save a SciencePlots-styled PNG (default) or rotatable interactive 3D HTML plots.",
+    )
+    parser.add_argument(
+        "--plot-axes", nargs=2, action="append", metavar=("X", "Y"),
+        help="Plot this numeric axis pair; repeat for multiple pairs (default: all pairs).",
+    )
     if not mapping:
         parser.add_argument("--control-samples", type=int, default=100_000)
         parser.add_argument("--control-epochs", type=int, default=100)
@@ -323,7 +427,9 @@ def main(argv=None):
         if args.resume_dir is None:
             parser.error("--merge requires --resume-dir")
         try:
-            _merge_map(args.resume_dir.expanduser().resolve())
+            _merge_map(
+                args.resume_dir.expanduser().resolve(), args.plot_type, args.plot_axes,
+            )
         except ValueError as error:
             parser.error(str(error))
         return
@@ -477,6 +583,8 @@ def main(argv=None):
             saved_config["save_checkpoints"] = True
         if mapping and "task_count" not in saved_config:
             saved_config["task_count"] = 1
+        saved_config.setdefault("plot_type", "2d")
+        saved_config.setdefault("plot_axes", None)
         if saved_config != config:
             parser.error("Sweep settings differ from the saved configuration")
         if saved_config != json.loads(config_path.read_text()):
@@ -644,7 +752,7 @@ def main(argv=None):
     except KeyboardInterrupt:
         elapsed, eta = update_status("paused")
         if rows and (not mapping or args.task_count == 1):
-            _summarize(rows, sweep_dir, mapping)
+            _summarize(rows, sweep_dir, mapping, args.plot_type or "2d", args.plot_axes)
         remaining = str(timedelta(seconds=round(eta))) if eta is not None else "unknown"
         print(
             f"\nPaused after {completed}/{total} runs. The active run restarts when resumed. "
@@ -663,9 +771,10 @@ def main(argv=None):
     if mapping and args.task_count > 1:
         print(f"After all array tasks complete, merge with --mapping --merge --resume-dir {sweep_dir}")
     else:
-        _summarize(rows, sweep_dir, mapping)
+        figures = _summarize(rows, sweep_dir, mapping, args.plot_type or "2d", args.plot_axes)
         print(f"Summary: {sweep_dir / f'{prefix}_summary.csv'}")
-        print(f"Figure: {sweep_dir / ('sweep_map.png' if mapping else 'sweep_trends.png')}")
+        for figure in figures:
+            print(f"Figure: {figure}")
 
 
 if __name__ == "__main__":

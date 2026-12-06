@@ -75,18 +75,20 @@ def get_potential_type(path: Path) -> str:
     return get_potential_settings(path)[0]
 
 
-def load_equilibrium_data(path: Path, max_samples: int, seed: int = 7):
+def load_equilibrium_data(evenly_spaced: bool, path: Path, max_samples: int, seed: int = 7):
     """Load evenly spaced two-dimensional position samples."""
     with np.load(path) as data:
         positions = _position_trajectories(data["positions"])
         positions = positions.reshape(-1, positions.shape[-1])
         count = min(max_samples, len(positions))
-        indices = evenly_spaced_indices(len(positions), count)
-        samples = positions[indices]
-    return torch.from_numpy(samples.astype(np.float32, copy=False))
+        if evenly_spaced:
+            indices = evenly_spaced_indices(len(positions), count)
+            positions = positions[indices]
+    return torch.from_numpy(positions.astype(np.float32, copy=False))
 
 
 def load_equilibrium_bundle(
+    evenly_spaced: bool,
     path: Path,
     max_samples: int,
     diffusion_frames: int,
@@ -103,8 +105,10 @@ def load_equilibrium_bundle(
         positions = all_positions[trajectory - 1:trajectory]
         samples_all = positions.reshape(-1, positions.shape[-1])
         count = min(max_samples, len(samples_all))
-        indices = evenly_spaced_indices(len(samples_all), count)
-        samples = samples_all[indices]
+        if evenly_spaced:
+            samples = samples_all[evenly_spaced_indices(len(samples_all), count)]
+        else:
+            samples = samples_all[:count]
         true_samples = samples_all.copy()
         if include_diffusion:
             times = data["md_time"]
