@@ -486,18 +486,13 @@ def _plot_optimal_predictions(rows, summary, directory, plot_axes, results_view)
                 f"sweep_map_optimal_prediction_{x}_vs_{y}_{setting_suffix}_rep1.png"
                 if setting_suffix else f"sweep_map_optimal_prediction_{x}_vs_{y}_rep1.png"
             )
-            with plt.rc_context({
-                "font.size": 24, "axes.labelsize": 30, "axes.titlesize": 30,
-                "xtick.labelsize": 22, "ytick.labelsize": 22,
-                "legend.fontsize": 22,
-            }):
-                plot_checkpoint(
-                    checkpoint,
-                    plot="results",
-                    results_view=results_view,
-                    wasserstein_method=result["wasserstein_method"],
-                    results_output_path=output,
-                )
+            plot_checkpoint(
+                checkpoint,
+                plot="results",
+                results_view=results_view,
+                wasserstein_method=result["wasserstein_method"],
+                results_output_path=output,
+            )
             paths.append(output)
     return paths
 
