@@ -182,8 +182,18 @@ For older sweep folders created before `sweep_config.json` was added, pass
 match; those older runs cannot be checked against a saved manifest.
 
 For a full factorial map across sample count, epochs, and frozen layers, add
-`--mapping` to `model.sweep`. It saves a 3D scatter colored by mean
-Wasserstein-2 distance. Configure the grid with `--sample-min`, `--sample-max`,
+`--mapping` to `model.sweep`. The default 2D output is one filled matrix per
+frozen-layer level, with mean Wasserstein-2 values annotated in contrasting
+text, plus one line plot per frozen-layer level showing distance against
+training sample count (separate lines for each epoch count). Merging task
+shards uses the same plots. Available best-run prediction PNGs are also
+generated. Use `--plot-type 3d` for one interactive 3D scatter instead.
+Map plots use enlarged titles, labels, ticks, and legends; matrix sample-count
+ticks are vertical to keep them distinct. The Wasserstein color scale matches
+the matrix height, and its label matches the axis-label size. Training-sample
+axis ticks are shown in thousands (for example, 10 means 10,000 samples), with
+`(1e3)` in the axis label.
+Configure the grid with `--sample-min`, `--sample-max`,
 `--sample-points`, `--epoch-values`, and `--freeze-levels`. The defaults plan
 900 runs; use `--dry-run` to inspect the plan.
 

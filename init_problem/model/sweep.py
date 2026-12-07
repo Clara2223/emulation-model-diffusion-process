@@ -13,6 +13,9 @@ from pathlib import Path
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.colors import Normalize
+from matplotlib.patches import Rectangle
+from matplotlib.ticker import FuncFormatter
 import numpy as np
 import torch
 
@@ -37,6 +40,20 @@ LEGACY_RESULT_COLUMNS = [
     if field != "potential_energy_wasserstein_distance"
 ]
 DEFAULT_3D_AXES = ("epochs", "max_samples", "frozen_hidden_layers")
+MAP_TITLE_SIZE = 38
+MAP_LABEL_SIZE = 38
+MAP_TICK_SIZE = 35
+MAP_VALUE_SIZE = 30
+MAP_LEGEND_SIZE = 28
+
+def _axis_label(axis, labels):
+    unit = " (1e3)" if axis == "max_samples" else ""
+    return f"{labels[axis]}{unit}"
+
+
+def _sample_count_tick(value, _position):
+    return f"{value / 1_000:g}"
+
 
 def _sample_counts(minimum, maximum, count, scale):
     if minimum < 2 or maximum < minimum or count < 2:
@@ -110,27 +127,30 @@ def _plot_map(summary, directory, plot_type, plot_axes):
                 "size": 9, "color": [point[3] for point in points],
                 "colorscale": "Viridis", "cmin": limits[0], "cmax": limits[1],
                 "colorbar": {
-                    "title": {"text": "Mean Wasserstein distance", "font": {"size": 15}},
-                    "tickfont": {"size": 13},
+                    "title": {"text": "Mean Wasserstein distance", "font": {"size": MAP_LABEL_SIZE}},
+                    "tickfont": {"size": 22},
                 },
             },
         ))
         figure.update_layout(
-            title={"text": "Sweep map", "font": {"size": 18}},
-            font={"size": 15}, template="simple_white",
+            title={"text": "Sweep map", "font": {"size": 36}},
+            font={"size": 22}, template="simple_white",
             scene={
-                "xaxis": {
-                    "title": {"text": labels[plot_axes[0]], "font": {"size": 16}},
-                    "tickfont": {"size": 13},
-                },
-                "yaxis": {
-                    "title": {"text": labels[plot_axes[1]], "font": {"size": 16}},
-                    "tickfont": {"size": 13},
-                },
-                "zaxis": {
-                    "title": {"text": labels[plot_axes[2]], "font": {"size": 16}},
-                    "tickfont": {"size": 13},
-                },
+                f"{dimension}axis": {
+                    "title": {
+                        "text": _axis_label(axis, labels),
+                        "font": {"size": MAP_LABEL_SIZE},
+                    },
+                    "tickfont": {"size": MAP_TICK_SIZE},
+                    **({
+                        "tickvals": sorted({point[index] for point in points}),
+                        "ticktext": [
+                            _sample_count_tick(value, None)
+                            for value in sorted({point[index] for point in points})
+                        ],
+                    } if axis == "max_samples" else {}),
+                }
+                for index, (dimension, axis) in enumerate(zip("xyz", plot_axes))
             },
         )
         figure.write_html(path, include_plotlyjs="directory")
@@ -164,8 +184,10 @@ def _plot_map(summary, directory, plot_type, plot_axes):
     paths = []
     with plt.style.context(["science", "ieee", "no-latex"]):
         with plt.rc_context({
-            "font.size": 18, "axes.labelsize": 24, "axes.titlesize": 23,
-            "xtick.labelsize": 18, "ytick.labelsize": 18,
+            "font.size": 26, "axes.labelsize": MAP_LABEL_SIZE,
+            "axes.titlesize": MAP_TITLE_SIZE,
+            "xtick.labelsize": MAP_TICK_SIZE, "ytick.labelsize": MAP_TICK_SIZE,
+            "legend.fontsize": MAP_LEGEND_SIZE,
         }):
             for (x, y), groups in points.items():
                 facet_axes = tuple(axis for axis in axes if axis not in (x, y))
@@ -184,16 +206,18 @@ def _plot_map(summary, directory, plot_type, plot_axes):
                         f"sweep_map_{x}_vs_{y}_{suffix}.png" if suffix
                         else f"sweep_map_{x}_vs_{y}.png"
                     )
-                    figure = plt.figure(figsize=(16, 9), constrained_layout=True)
-                    grid = figure.add_gridspec(1, 3, width_ratios=(1, 0.07, 0.55))
+                    matrix_plot = (
+                        plot_axes is None
+                        and (x, y) == ("max_samples", "epochs")
+                        and facet_axes == ("frozen_hidden_layers",)
+                    )
+                    figure = plt.figure(figsize=(22, 16), constrained_layout=True)
+                    grid = figure.add_gridspec(
+                        1, 3, width_ratios=(1, 0.12, 0.8),
+                    )
                     axis = figure.add_subplot(grid[0, 0])
                     colorbar_axis = figure.add_subplot(grid[0, 1])
                     legend_axis = figure.add_subplot(grid[0, 2])
-                    scatter = axis.scatter(
-                        [point[0] for point in values], [point[1] for point in values],
-                        c=[point[2] for point in values], cmap="viridis",
-                        vmin=limits[0], vmax=limits[1], marker="s", s=220, zorder=3,
-                    )
                     minimum = min(values, key=lambda point: point[2])
                     minimum_parameters = [
                         (x, minimum[0]), (y, minimum[1]),
@@ -204,39 +228,190 @@ def _plot_map(summary, directory, plot_type, plot_axes):
                         *(f"{labels[parameter]}: {value}"
                           for parameter, value in minimum_parameters),
                     ])
-                    axis.scatter(
-                        [minimum[0]], [minimum[1]], marker="x", s=900,
-                        color="white", linewidths=8, zorder=1,
-                    )
-                    axis.scatter(
-                        [minimum[0]], [minimum[1]], marker="x", s=600,
-                        color="#d62728", linewidths=4.5, zorder=2,
-                    )
-                    axis.scatter(
-                        [minimum[0]], [minimum[1]], c=[minimum[2]],
-                        cmap="viridis", vmin=limits[0], vmax=limits[1],
-                        marker="s", s=220, zorder=12,
-                    )
-                    axis.set_xlabel(labels[x], fontsize=24, labelpad=14)
-                    axis.set_ylabel(labels[y], fontsize=24, labelpad=14)
-                    axis.set_title(title, fontsize=23, pad=20)
-                    axis.tick_params(axis="both", labelsize=18, pad=8, length=6, width=1.5)
-                    colorbar = figure.colorbar(scatter, cax=colorbar_axis)
-                    colorbar.set_label("Mean Wasserstein distance", fontsize=20, labelpad=18)
-                    colorbar.ax.tick_params(labelsize=16, length=5, width=1.3)
                     legend_axis.set_axis_off()
-                    legend_axis.plot(
-                        [], [], marker="x", linestyle="none", color="#d62728",
-                        markersize=20, markeredgewidth=4, label=minimum_label,
-                    )
-                    legend_axis.legend(
-                        loc="upper left", fontsize=18, title="Minimum distance found",
-                        title_fontsize=20, frameon=True, framealpha=1,
-                        borderpad=1.3, labelspacing=1.2, handletextpad=1.2,
-                    )
+                    if matrix_plot:
+                        x_values = sorted({point[0] for point in values})
+                        y_values = sorted({point[1] for point in values})
+                        matrix_font_size = max(
+                            10, min(MAP_VALUE_SIZE, 260 / max(len(x_values), len(y_values))),
+                        )
+                        x_indices = {value: index for index, value in enumerate(x_values)}
+                        y_indices = {value: index for index, value in enumerate(y_values)}
+                        matrix = np.full((len(y_values), len(x_values)), np.nan)
+                        for sample_count, epoch_count, score in values:
+                            matrix[y_indices[epoch_count], x_indices[sample_count]] = score
+                        image = axis.imshow(
+                            matrix, origin="lower", interpolation="none", aspect="equal",
+                            cmap="viridis", vmin=limits[0], vmax=limits[1],
+                        )
+                        colorbar = figure.colorbar(image, cax=colorbar_axis)
+                        colorbar.set_label(
+                            "Mean Wasserstein distance", fontsize=MAP_LABEL_SIZE,
+                        )
+                        colorbar.ax.tick_params(labelsize=MAP_TICK_SIZE)
+                        axis.set_xticks(
+                            range(len(x_values)),
+                            [_sample_count_tick(value, None) for value in x_values],
+                            rotation=90, ha="center",
+                        )
+                        axis.set_yticks(range(len(y_values)), [str(value) for value in y_values])
+                        axis.set_xlim(-0.5, len(x_values) - 0.5)
+                        axis.set_ylim(-0.5, len(y_values) - 0.5)
+                        axis.set_xlabel(
+                            _axis_label(x, labels), fontsize=MAP_LABEL_SIZE, labelpad=16,
+                        )
+                        axis.set_ylabel(
+                            _axis_label(y, labels), fontsize=MAP_LABEL_SIZE, labelpad=16,
+                        )
+                        axis.set_title(title, fontsize=MAP_TITLE_SIZE, pad=24)
+                        axis.tick_params(axis="both", labelsize=matrix_font_size, pad=6)
+
+                        norm = Normalize(vmin=limits[0], vmax=limits[1])
+                        colormap = plt.get_cmap("viridis")
+                        for row_index in range(len(y_values)):
+                            for column_index in range(len(x_values)):
+                                value = matrix[row_index, column_index]
+                                if np.isnan(value):
+                                    continue
+                                red, green, blue, _ = colormap(norm(value))
+                                text_color = (
+                                    "black" if 0.299 * red + 0.587 * green + 0.114 * blue > 0.5
+                                    else "white"
+                                )
+                                axis.text(
+                                    column_index, row_index, f"{value:.3g}",
+                                    ha="center", va="center", color=text_color,
+                                    fontsize=matrix_font_size,
+                                )
+                        best_x = x_indices[minimum[0]]
+                        best_y = y_indices[minimum[1]]
+                        axis.add_patch(Rectangle(
+                            (best_x - 0.5, best_y - 0.5), 1, 1,
+                            fill=False, edgecolor="white", linewidth=4,
+                        ))
+                        axis.add_patch(Rectangle(
+                            (best_x - 0.5, best_y - 0.5), 1, 1,
+                            fill=False, edgecolor="#d62728", linewidth=2,
+                        ))
+                        legend_axis.text(
+                            0.02, 0.98,
+                            f"Minimum distance found\n{minimum_label}",
+                            va="top", fontsize=MAP_LEGEND_SIZE,
+                            bbox={"boxstyle": "round,pad=0.8", "facecolor": "white",
+                                  "edgecolor": "#d62728", "linewidth": 1.5},
+                        )
+                        figure.canvas.draw()
+                        colorbar_position = colorbar_axis.get_position()
+                        matrix_position = axis.get_position()
+                        colorbar_axis.set_position((
+                            colorbar_position.x0, matrix_position.y0,
+                            colorbar_position.width, matrix_position.height,
+                        ))
+                        figure.set_layout_engine(None)
+                    else:
+                        scatter = axis.scatter(
+                            [point[0] for point in values], [point[1] for point in values],
+                            c=[point[2] for point in values], cmap="viridis",
+                            vmin=limits[0], vmax=limits[1], marker="s", s=300, zorder=3,
+                        )
+                        axis.scatter(
+                            [minimum[0]], [minimum[1]], marker="x", s=900,
+                            color="white", linewidths=8, zorder=1,
+                        )
+                        axis.scatter(
+                            [minimum[0]], [minimum[1]], marker="x", s=600,
+                            color="#d62728", linewidths=4.5, zorder=2,
+                        )
+                        axis.scatter(
+                            [minimum[0]], [minimum[1]], c=[minimum[2]],
+                            cmap="viridis", vmin=limits[0], vmax=limits[1],
+                            marker="s", s=300, zorder=12,
+                        )
+                        axis.set_xlabel(
+                            _axis_label(x, labels), fontsize=MAP_LABEL_SIZE, labelpad=16,
+                        )
+                        axis.set_ylabel(
+                            _axis_label(y, labels), fontsize=MAP_LABEL_SIZE, labelpad=16,
+                        )
+                        axis.set_title(title, fontsize=MAP_TITLE_SIZE, pad=24)
+                        axis.tick_params(
+                            axis="both", labelsize=MAP_TICK_SIZE, pad=10, length=7, width=1.7,
+                        )
+                        if x == "max_samples":
+                            axis.xaxis.set_major_formatter(FuncFormatter(_sample_count_tick))
+                        if y == "max_samples":
+                            axis.yaxis.set_major_formatter(FuncFormatter(_sample_count_tick))
+                        colorbar = figure.colorbar(scatter, cax=colorbar_axis)
+                        colorbar.set_label(
+                            "Mean Wasserstein distance", fontsize=MAP_LABEL_SIZE, labelpad=22,
+                        )
+                        colorbar.ax.tick_params(
+                            labelsize=MAP_TICK_SIZE, length=6, width=1.5,
+                        )
+                        legend_axis.plot(
+                            [], [], marker="x", linestyle="none", color="#d62728",
+                            markersize=18, markeredgewidth=4, label=minimum_label,
+                        )
+                        legend_axis.legend(
+                            loc="upper left", fontsize=MAP_LEGEND_SIZE,
+                            title="Minimum distance found", title_fontsize=30,
+                            frameon=True, framealpha=1,
+                            borderpad=1.5, labelspacing=1.3, handletextpad=1.3,
+                        )
                     figure.savefig(path, dpi=300)
                     plt.close(figure)
                     paths.append(path)
+            if plot_type == "2d":
+                paths.extend(_plot_sample_curves(summary, directory, labels))
+    return paths
+
+
+def _plot_sample_curves(summary, directory, labels):
+    groups = defaultdict(list)
+    for row in summary:
+        groups[int(row["frozen_hidden_layers"])].append(row)
+    paths = []
+    for frozen_layers, rows in sorted(groups.items()):
+        by_epochs = defaultdict(list)
+        for row in rows:
+            by_epochs[int(row["epochs"])].append(row)
+        figure = plt.figure(figsize=(22, 14), constrained_layout=True)
+        grid = figure.add_gridspec(1, 2, width_ratios=(1, 0.32))
+        axis = figure.add_subplot(grid[0, 0])
+        legend_axis = figure.add_subplot(grid[0, 1])
+        legend_axis.set_axis_off()
+        for epoch_count, points in sorted(by_epochs.items()):
+            points.sort(key=lambda row: int(row["max_samples"]))
+            axis.plot(
+                [int(row["max_samples"]) for row in points],
+                [float(row["mean_wasserstein"]) for row in points],
+                marker="o", markersize=10, linewidth=3,
+                label=f"{epoch_count}",
+            )
+        sample_counts = sorted({int(row["max_samples"]) for row in rows})
+        if len(sample_counts) <= 10:
+            axis.set_xticks(sample_counts)
+        axis.set_title(
+            f"Frozen hidden layers = {frozen_layers}",
+            fontsize=MAP_TITLE_SIZE, pad=18,
+        )
+        axis.set_xlabel(
+            _axis_label("max_samples", labels), fontsize=MAP_LABEL_SIZE, labelpad=16,
+        )
+        axis.set_ylabel("Mean Wasserstein distance", fontsize=MAP_LABEL_SIZE, labelpad=16)
+        axis.tick_params(axis="both", labelsize=MAP_TICK_SIZE, pad=10)
+        axis.xaxis.set_major_formatter(FuncFormatter(_sample_count_tick))
+        axis.grid(True, alpha=0.3)
+        legend_axis.legend(
+            *axis.get_legend_handles_labels(), loc="upper left", title="Epochs",
+            fontsize=MAP_LEGEND_SIZE, title_fontsize=30, frameon=True, framealpha=1,
+            borderpad=1.5, labelspacing=1.0,
+            ncol=max(1, (len(by_epochs) + 19) // 20),
+        )
+        figure_path = directory / f"sweep_map_samples_vs_wasserstein_frozen_{frozen_layers}.png"
+        figure.savefig(figure_path, dpi=300)
+        plt.close(figure)
+        paths.append(figure_path)
     return paths
 
 
@@ -311,13 +486,18 @@ def _plot_optimal_predictions(rows, summary, directory, plot_axes, results_view)
                 f"sweep_map_optimal_prediction_{x}_vs_{y}_{setting_suffix}_rep1.png"
                 if setting_suffix else f"sweep_map_optimal_prediction_{x}_vs_{y}_rep1.png"
             )
-            plot_checkpoint(
-                checkpoint,
-                plot="results",
-                results_view=results_view,
-                wasserstein_method=result["wasserstein_method"],
-                results_output_path=output,
-            )
+            with plt.rc_context({
+                "font.size": 24, "axes.labelsize": 30, "axes.titlesize": 30,
+                "xtick.labelsize": 22, "ytick.labelsize": 22,
+                "legend.fontsize": 22,
+            }):
+                plot_checkpoint(
+                    checkpoint,
+                    plot="results",
+                    results_view=results_view,
+                    wasserstein_method=result["wasserstein_method"],
+                    results_output_path=output,
+                )
             paths.append(output)
     return paths
 
@@ -388,13 +568,24 @@ def _summarize(
         writer.writerows(summary)
 
     figure_path = directory / "sweep_trends.png"
-    figure, axes = plt.subplots(1, 3, figsize=(14, 4.5), constrained_layout=True)
-    for axis, (name, label) in zip(axes, labels.items()):
-        points = [row for row in summary if row["sweep"] == name]
-        axis.errorbar([r["value"] for r in points], [r["mean_wasserstein"] for r in points],
-                      yerr=[r["std_wasserstein"] for r in points], marker="o", capsize=3)
-        axis.set(title=label, xlabel=label, ylabel="Wasserstein-2 distance (mean ± SD)")
-        axis.grid(True, alpha=0.3)
+    with plt.rc_context({
+        "font.size": 16, "axes.labelsize": 18, "axes.titlesize": 18,
+        "xtick.labelsize": 14, "ytick.labelsize": 14,
+    }):
+        figure, axes = plt.subplots(1, 3, figsize=(18, 7), constrained_layout=True)
+        for axis, (name, label) in zip(axes, labels.items()):
+            points = [row for row in summary if row["sweep"] == name]
+            axis.errorbar(
+                [row["value"] for row in points],
+                [row["mean_wasserstein"] for row in points],
+                yerr=[row["std_wasserstein"] for row in points],
+                marker="o", markersize=7, capsize=4,
+            )
+            axis.set(title=label, xlabel=label, ylabel="Wasserstein-2 distance (mean ± SD)")
+            axis.tick_params(axis="both", pad=6)
+            if len(points) > 5:
+                axis.tick_params(axis="x", labelrotation=45)
+            axis.grid(True, alpha=0.3)
     figure.savefig(figure_path, dpi=180)
     plt.close(figure)
     return [figure_path]
@@ -606,7 +797,7 @@ def _parser(mapping=False):
     parser.add_argument("--freeze-levels", nargs="+", type=int, default=[0, 1, 2])
     parser.add_argument(
         "--plot-type", choices=("2d", "3d"),
-        help="Save per-setting 2D maps and optimal prediction PNGs (default), or one interactive 3D HTML plot.",
+        help="Save 2D maps, per-freeze sample curves, and available best-run PNGs (default), or one interactive 3D HTML plot.",
     )
     parser.add_argument(
         "--plot-axes", nargs="+", action="append",
