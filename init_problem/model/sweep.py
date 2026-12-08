@@ -21,7 +21,6 @@ import torch
 
 from .checkpoint import checkpoint_settings, load_training_checkpoint
 from .data import (
-    evenly_spaced_indices,
     get_chain_geometry,
     get_potential_settings,
     load_equilibrium_bundle,
@@ -768,6 +767,8 @@ def _arguments(
     }
     arguments = [item for pair in options.items() for item in (pair[0], str(pair[1]))]
     arguments.extend(("--finetuning", "--sweep-run"))
+    if args.evenly_spaced:
+        arguments.append("--evenly-spaced")
     if save_checkpoint:
         arguments.append("--save-checkpoint")
     if save_generated_samples:
@@ -784,8 +785,12 @@ def _parser(mapping=False):
     parser.add_argument("--mapping", action="store_true", help="Run the full-factorial map.")
     parser.add_argument("--data", type=Path)
     parser.add_argument("--base-checkpoint", type=Path)
-    parser.add_argument("--sample-min", type=int, default=10_000)
-    parser.add_argument("--sample-max", type=int, default=100_000)
+    parser.add_argument(
+        "--evenly-spaced", action="store_true",
+        help="Select training samples evenly across the trajectory instead of from its start.",
+    )
+    parser.add_argument("--sample-min", type=int, default=10_00)
+    parser.add_argument("--sample-max", type=int, default=1_000_000)
     parser.add_argument("--sample-points", type=int, default=10)
     parser.add_argument("--sample-scale", choices=("linear", "log"), default="linear")
     parser.add_argument("--epoch-values", nargs="+", type=int, default=list(range(25, 251, 25)))
@@ -817,7 +822,7 @@ def _parser(mapping=False):
         )))
         parser.add_argument("--merge", action="store_true", help="Merge completed array-task results.")
     parser.add_argument("--repeats", type=int, default=3)
-    parser.add_argument("--holdout-fraction", type=float, default=0.0001)  #of base data i.e. 1e7, so this correspond to 1e3
+    parser.add_argument("--holdout-fraction", type=float, default=0.0001)
     parser.add_argument("--trajectory", type=int, default=1)
     parser.add_argument("--period", type=float)
     parser.add_argument("--generated-samples", type=int, default=1_000)
@@ -933,26 +938,15 @@ def main(argv=None):
         diffusion_frames=0,
         trajectory=args.trajectory,
         include_diffusion=False,
+        evenly_spaced=args.evenly_spaced,
     )
     _, true_samples, _, _ = data_bundle
     if true_samples.ndim != 2 or true_samples.shape[1] < 2:
         parser.error("Data must contain 2D positions for the requested trajectory")
     available = len(true_samples)
-    holdout = max(1, round(available * args.holdout_fraction))
     required_samples = args.sample_max if mapping else max(args.control_samples, args.sample_max)
-    if required_samples > available - holdout:
-        parser.error("A requested training sample count exceeds data remaining after holdout")
-    holdout_indices = evenly_spaced_indices(available, holdout)
-    training_mask = np.ones(available, dtype=bool)
-    training_mask[holdout_indices] = False
-    full_samples = true_samples[:, :2].astype(np.float32, copy=False)
-    training_pool = full_samples[training_mask]
-    validation_data = torch.from_numpy(full_samples[holdout_indices].copy())
-    if potential == "chain":
-        validation_data[:, 0] = torch.remainder(
-            validation_data[:, 0], args.period,
-        ) / args.period
-    prepared_holdout = training_pool, validation_data
+    if required_samples > available:
+        parser.error("A requested training sample count exceeds the available trajectory")
 
     total = len(runs)
     output_parent = args.output_dir.expanduser().resolve() / model
@@ -1140,7 +1134,6 @@ def main(argv=None):
                     loaded_bundle=data_bundle,
                     preloaded_checkpoint=checkpoint,
                     pretrained_settings=base_settings,
-                    prepared_holdout=prepared_holdout,
                     on_epoch_end=report_progress,
                     data_metadata=(
                         potential, barrier_amplitude, barrier_width, well_amplitude,

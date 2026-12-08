@@ -10,6 +10,8 @@ from .data import (
     get_chain_geometry,
     get_potential_settings,
     load_equilibrium_bundle,
+    sample_selection_indices,
+    training_validation_indices,
 )
 from .checkpoint import (
     checkpoint_option,
@@ -77,7 +79,6 @@ def run_training_and_eval(
     preloaded_checkpoint=None,
     pretrained_settings=None,
     data_metadata=None,
-    prepared_holdout=None,
     on_epoch_end=None,
 ):
     #inputs 
@@ -247,11 +248,11 @@ def run_training_and_eval(
     #data handling: load data train and compute mean/std for normalization
     if loaded_bundle is None:
         train_data, true_samples, positions, times = load_equilibrium_bundle(
-            args.evenly_spaced,
             args.data,
             args.max_samples,
             args.diffusion_frames,
             trajectory=args.trajectory,
+            evenly_spaced=args.evenly_spaced,
         )
     else:
         train_data, true_samples, positions, times = loaded_bundle
@@ -265,44 +266,30 @@ def run_training_and_eval(
     true_samples = true_samples[:, :2]
     if positions is not None:
         positions = positions[:, :2]
-    validation_data = None
-    if args.holdout_fraction is not None:
-        full_samples = true_samples.astype(np.float32, copy=False)
-        if prepared_holdout is None:
-            holdout_count = max(1, int(round(len(full_samples) * args.holdout_fraction)))
-            holdout_indices = evenly_spaced_indices(len(full_samples), holdout_count)
-            training_mask = np.ones(len(full_samples), dtype=bool)
-            training_mask[holdout_indices] = False
-            training_pool = full_samples[training_mask]
-            validation_data = torch.from_numpy(full_samples[holdout_indices].copy())
-        else:
-            training_pool, validation_data = prepared_holdout
-        if args.max_samples > len(training_pool):
-            parser.error(
-                f"--max-samples ({args.max_samples}) exceeds the {len(training_pool)} "
-                "samples available after reserving the fixed holdout"
-            )
-        selected_indices = evenly_spaced_indices(len(training_pool), args.max_samples)
-        train_data = torch.from_numpy(training_pool[selected_indices].copy())
+    full_samples = true_samples.astype(np.float32, copy=False)
+    selected_count = min(args.max_samples, len(full_samples))
+    selected_indices = sample_selection_indices(
+        len(full_samples), selected_count, args.evenly_spaced,
+    )
+    train_data = torch.from_numpy(full_samples[selected_indices].copy())
     if potential_type == "chain":
         train_data[:, 0] = torch.remainder(train_data[:, 0], args.period) / args.period
         true_samples[:, 0] %= args.period
-        if validation_data is not None and prepared_holdout is None:
-            validation_data[:, 0] = torch.remainder(
-                validation_data[:, 0], args.period,
-            ) / args.period
+    validation_fraction = args.holdout_fraction if args.holdout_fraction is not None else 0.1
+    validation_size = max(
+        1,
+        int(round(len(train_data) * validation_fraction))
+        if args.holdout_fraction is not None
+        else int(len(train_data) * validation_fraction),
+    )
+    training_indices, validation_indices = training_validation_indices(
+        len(train_data), validation_size,
+    )
+    training_data = train_data[torch.from_numpy(training_indices)]
+    validation_data = train_data[torch.from_numpy(validation_indices)]
 
-    if len(train_data) < 2:
+    if len(train_data) < 2 or len(training_data) < 2:
         parser.error("--max-samples must select at least 2 samples for training and validation")
-    if validation_data is None:
-        validation_size = max(1, int(len(train_data) * 0.1))
-        permutation = torch.randperm(
-            len(train_data), generator=torch.Generator().manual_seed(7),
-        )
-        training_data = train_data[permutation[validation_size:]]
-        validation_data = train_data[permutation[:validation_size]]
-    else:
-        training_data = train_data
     mean = training_data.mean(dim=0).to(DEVICE)
     std = training_data.std(dim=0).clamp_min(1e-6).to(DEVICE)
     train_loader = DataLoader(TensorDataset(training_data), batch_size=1000, shuffle=True)

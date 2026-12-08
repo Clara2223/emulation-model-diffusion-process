@@ -17,6 +17,28 @@ def evenly_spaced_indices(total: int, count: int) -> np.ndarray:
     return (np.arange(count, dtype=np.int64) * total // count)
 
 
+def sample_selection_indices(
+    total: int, count: int, evenly_spaced: bool = False,
+) -> np.ndarray:
+    if total < 0 or count < 0 or count > total:
+        raise ValueError("Sample count must be between zero and the available total")
+    if evenly_spaced:
+        return evenly_spaced_indices(total, count)
+    return np.arange(count, dtype=np.int64)
+
+
+def training_validation_indices(
+    total: int, validation_count: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    if validation_count == 1 and total > 1:
+        validation_indices = np.array([total // 2], dtype=np.int64)
+    else:
+        validation_indices = evenly_spaced_indices(total, validation_count)
+    training_mask = np.ones(total, dtype=bool)
+    training_mask[validation_indices] = False
+    return np.flatnonzero(training_mask), validation_indices
+
+
 def _position_trajectories(positions: np.ndarray) -> np.ndarray:
     if positions.ndim == 2:
         return positions[None, ...]
@@ -93,6 +115,7 @@ def load_equilibrium_bundle(
     seed: int = 7,
     trajectory: int = 1,
     include_diffusion: bool = True,
+    evenly_spaced: bool = True,
 ):
     """Read samples and references from one selected trajectory."""
     with np.load(path) as data:
@@ -103,7 +126,7 @@ def load_equilibrium_bundle(
         positions = all_positions[trajectory - 1:trajectory]
         samples_all = positions.reshape(-1, positions.shape[-1])
         count = min(max_samples, len(samples_all))
-        indices = evenly_spaced_indices(len(samples_all), count)
+        indices = sample_selection_indices(len(samples_all), count, evenly_spaced)
         samples = samples_all[indices]
         true_samples = samples_all.copy()
         if include_diffusion:
