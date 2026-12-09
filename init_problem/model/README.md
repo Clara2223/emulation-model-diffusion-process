@@ -207,8 +207,8 @@ python -m model.sweep --mapping --workers 4 \
   --base-checkpoint predictions/path_to_base_checkpoint.pt
 ```
 
-On SLURM, use an array; each task gets a strided share of the run grid and
-writes its own result shard. This example uses 100 tasks (about 9 runs per
+On SLURM, use an array; each task gets a workload-balanced share of the run grid
+and writes its own result shard. This example uses 100 tasks (about 9 runs per
 task) and limits the cluster to 32 simultaneous jobs:
 
 ```bash
@@ -227,6 +227,17 @@ Adjust the array range to the planned task count (or pass `--task-count` and
 
 ```bash
 python -m model.sweep --mapping --merge --resume-dir /shared/scratch/my-map
+```
+
+If some tasks did not finish, opt in to a partial merge. It plots only completed
+and evaluated runs and leaves missing combinations blank/absent; the normal
+merge remains strict. Rerun unfinished tasks with the same task indices and
+`--resume-dir` (already recorded results are skipped), then rerun the merge to
+refresh the figures:
+
+```bash
+python -m model.sweep --mapping --merge --allow-incomplete \
+  --resume-dir /shared/scratch/my-map
 ```
 
 For resume, rerun with the same worker/task count and output directory.

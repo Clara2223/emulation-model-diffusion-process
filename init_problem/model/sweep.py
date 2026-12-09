@@ -414,7 +414,9 @@ def _plot_sample_curves(summary, directory, labels):
     return paths
 
 
-def _plot_optimal_predictions(rows, summary, directory, plot_axes, results_view):
+def _plot_optimal_predictions(
+    rows, summary, directory, plot_axes, results_view, allow_incomplete=False,
+):
     axes = tuple(
         key for key, value in summary[0].items()
         if key not in {"repeats", "mean_wasserstein"}
@@ -431,14 +433,23 @@ def _plot_optimal_predictions(rows, summary, directory, plot_axes, results_view)
             best = min(settings, key=lambda row: row["mean_wasserstein"])
             matches = [
                 row for row in rows
-                if int(row["repeat"]) == 1
+                if (allow_incomplete or int(row["repeat"]) == 1)
                 and all(int(row[axis]) == int(best[axis]) for axis in axes)
             ]
-            if len(matches) != 1:
+            if not matches or (len(matches) != 1 and not allow_incomplete):
+                if allow_incomplete:
+                    print(
+                        "Warning: no completed run is available for the minimum "
+                        f"map point {dict(zip(axes, (best[axis] for axis in axes)))}; "
+                        "skipping its optimal prediction figure.",
+                        file=sys.stderr,
+                    )
+                    continue
                 raise ValueError(
                     "Cannot identify the first-repeat checkpoint for the minimum "
                     f"map point {dict(zip(axes, (best[axis] for axis in axes)))}"
                 )
+            matches.sort(key=lambda row: int(row["repeat"]) != 1)
             result = matches[0]
             checkpoint_text = result.get("checkpoint", "").strip()
             if not checkpoint_text:
@@ -482,8 +493,9 @@ def _plot_optimal_predictions(rows, summary, directory, plot_axes, results_view)
                     continue
             setting_suffix = "_".join(f"{axis}_{best[axis]}" for axis in axes)
             output = directory / (
-                f"sweep_map_optimal_prediction_{x}_vs_{y}_{setting_suffix}_rep1.png"
-                if setting_suffix else f"sweep_map_optimal_prediction_{x}_vs_{y}_rep1.png"
+                f"sweep_map_optimal_prediction_{x}_vs_{y}_{setting_suffix}_rep{result['repeat']}.png"
+                if setting_suffix else
+                f"sweep_map_optimal_prediction_{x}_vs_{y}_rep{result['repeat']}.png"
             )
             plot_checkpoint(
                 checkpoint,
@@ -504,6 +516,7 @@ def _summarize(
     plot_axes=None,
     results_view="summary",
     include_result_plots=False,
+    allow_incomplete=False,
 ):
     if mapping:
         axis_fields = [
@@ -533,7 +546,10 @@ def _summarize(
         figures = _plot_map(summary, directory, plot_type, plot_axes)
         if include_result_plots and plot_type == "2d":
             figures.extend(
-                _plot_optimal_predictions(rows, summary, directory, plot_axes, results_view)
+                _plot_optimal_predictions(
+                    rows, summary, directory, plot_axes, results_view,
+                    allow_incomplete=allow_incomplete,
+                )
             )
         return figures
 
@@ -642,7 +658,10 @@ def _config(args, model, mapping=False):
     return config
 
 
-def _merge_map(directory, plot_type=None, plot_axes=None, results_view=None):
+def _merge_map(
+    directory, plot_type=None, plot_axes=None, results_view=None,
+    allow_incomplete=False,
+):
     config_path = directory / "sweep_map_config.json"
     if not config_path.is_file():
         raise ValueError(f"No task results found in {directory}")
@@ -652,14 +671,48 @@ def _merge_map(directory, plot_type=None, plot_axes=None, results_view=None):
                            config["sample_points"], config["sample_scale"]))
         * len(config["epoch_values"]) * len(config["freeze_levels"]) * config["repeats"]
     )
+    task_count = int(config["task_count"])
+    expected_paths = {
+        directory / f"sweep_map_results_task_{index:04d}.csv"
+        for index in range(task_count)
+    }
     paths = sorted(directory.glob("sweep_map_results_task_*.csv"))
+    unexpected_paths = set(paths) - expected_paths
+    missing_paths = expected_paths - set(paths)
+    if unexpected_paths:
+        raise ValueError(
+            "Unexpected map task result files: "
+            + ", ".join(str(path) for path in sorted(unexpected_paths))
+        )
+    if missing_paths and not allow_incomplete:
+        raise ValueError(
+            f"Incomplete map results: found {len(paths)} of {task_count} task files"
+        )
     rows = [row for path in paths for row in _read_rows(path)]
     keys = {
         tuple(int(row[field]) for field in ("frozen_hidden_layers", "max_samples", "epochs", "repeat"))
         for row in rows
     }
-    if len(paths) != int(config["task_count"]) or len(keys) != expected:
-        raise ValueError(f"Incomplete or duplicate map results: expected {expected} unique runs")
+    if len(keys) != len(rows):
+        raise ValueError("Duplicate map run results found across task files")
+    sample_counts = _sample_counts(
+        config["sample_min"], config["sample_max"],
+        config["sample_points"], config["sample_scale"],
+    )
+    expected_keys = set(product(
+        config["freeze_levels"], sample_counts, config["epoch_values"],
+        range(1, config["repeats"] + 1),
+    ))
+    unexpected_keys = keys - expected_keys
+    if unexpected_keys:
+        raise ValueError(f"Map results contain {len(unexpected_keys)} unplanned runs")
+    missing_keys = expected_keys - keys
+    if missing_keys and not allow_incomplete:
+        raise ValueError(
+            f"Incomplete map results: expected {expected} unique runs, found {len(keys)}"
+        )
+    if not rows:
+        raise ValueError("No completed map runs are available to merge")
     rows.sort(key=lambda row: tuple(int(row[field]) for field in (
         "frozen_hidden_layers", "max_samples", "epochs", "repeat",
     )))
@@ -673,9 +726,15 @@ def _merge_map(directory, plot_type=None, plot_axes=None, results_view=None):
         plot_axes=config.get("plot_axes") if plot_axes is None else plot_axes,
         results_view=results_view or config.get("results_view", "summary"),
         include_result_plots=True,
+        allow_incomplete=allow_incomplete,
     )
     log_path = _log_best_map(directory, config["model"], config["wasserstein_method"])
     print(f"Merged {len(rows)} runs in {directory}")
+    if missing_paths or missing_keys:
+        print(
+            f"Partial merge: {len(rows)}/{expected} runs from "
+            f"{len(paths)}/{task_count} task files; rerun merge after missing tasks finish."
+        )
     print(f"Prediction log: {log_path}")
     for figure in figures:
         print(f"Figure: {figure}")
@@ -742,6 +801,31 @@ def _planned_runs(args, sample_counts, mapping=False):
                 settings = controls.copy()
                 settings[parameter] = int(value)
                 yield name, parameter, int(value), repeat, settings
+
+
+def _partition_runs(runs, task_count):
+    """Assign runs by estimated training work while keeping shard sizes even."""
+    partitions = [[] for _ in range(task_count)]
+    loads = [0] * task_count
+    max_runs = (len(runs) + task_count - 1) // task_count
+    ordered_runs = sorted(
+        enumerate(runs),
+        key=lambda item: -(
+            item[1][4]["max_samples"] * item[1][4]["epochs"]
+        ),
+    )
+    for run_index, run in ordered_runs:
+        available = (
+            index for index, partition in enumerate(partitions)
+            if len(partition) < max_runs
+        )
+        task_index = min(available, key=lambda index: (loads[index], index))
+        partitions[task_index].append((run_index, run))
+        loads[task_index] += run[4]["max_samples"] * run[4]["epochs"]
+    return [
+        [run for _, run in sorted(partition)]
+        for partition in partitions
+    ]
 
 
 #input arguments for the training and evaluation run
@@ -821,6 +905,10 @@ def _parser(mapping=False):
             "SLURM_ARRAY_TASK_COUNT", "1",
         )))
         parser.add_argument("--merge", action="store_true", help="Merge completed array-task results.")
+        parser.add_argument(
+            "--allow-incomplete", action="store_true",
+            help="With --merge, plot completed results even when some array runs are missing.",
+        )
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--holdout-fraction", type=float, default=0.0001)
     parser.add_argument("--trajectory", type=int, default=1)
@@ -850,13 +938,15 @@ def main(argv=None):
     mapping = selector.parse_known_args(argv)[0].mapping
     parser = _parser(mapping)
     args = parser.parse_args(argv)
+    if mapping and args.allow_incomplete and not args.merge:
+        parser.error("--allow-incomplete requires --merge")
     if mapping and args.merge:
         if args.resume_dir is None:
             parser.error("--merge requires --resume-dir")
         try:
             _merge_map(
                 args.resume_dir.expanduser().resolve(), args.plot_type, args.plot_axes,
-                args.results_view,
+                args.results_view, args.allow_incomplete,
             )
         except ValueError as error:
             parser.error(str(error))
@@ -930,7 +1020,7 @@ def main(argv=None):
             parser.error(str(error))
         return
     if mapping and args.task_count > 1:
-        runs = runs[args.task_index::args.task_count]
+        runs = _partition_runs(runs, args.task_count)[args.task_index]
 
     data_bundle = load_equilibrium_bundle(
         args.data,
@@ -957,6 +1047,11 @@ def main(argv=None):
     )
     if mapping and args.task_count > 1:
         print(f"Task {args.task_index + 1}/{args.task_count} assigned {total} runs.")
+        estimated_work = sum(
+            settings["max_samples"] * settings["epochs"]
+            for _, _, _, _, settings in runs
+        )
+        print(f"Estimated training work: {estimated_work:,} sample-epochs.")
     if potential == "chain":
         print(f"Chain geometry: period={args.period:g}, cells={n_cells}")
     if args.dry_run:
@@ -1161,7 +1256,7 @@ def main(argv=None):
                 current_run = None
                 now = time.monotonic()
                 if (
-                    not mapping or completed % 10 == 0
+                    not mapping or args.task_count > 1 or completed % 10 == 0
                     or now - last_results_flush >= 600
                 ):
                     stream.flush()
