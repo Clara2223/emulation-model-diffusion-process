@@ -189,7 +189,8 @@ frozen-layer level, with mean Wasserstein-2 values annotated in contrasting
 text, plus one line plot per frozen-layer level showing distance against
 training sample count (separate lines for each epoch count). Merging task
 shards uses the same plots. Available best-run prediction PNGs are also
-generated. Use `--plot-type 3d` for one interactive 3D scatter instead.
+generated, along with training and validation loss curves for each selected
+checkpoint. Use `--plot-type 3d` for one interactive 3D scatter instead.
 With `--sample-scale log`, the training-sample axes in `sweep_trends.png` and
 the per-frozen-layer sample curves use logarithmic scaling; matrix plots remain
 unchanged.

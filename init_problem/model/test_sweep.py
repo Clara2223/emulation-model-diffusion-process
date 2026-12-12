@@ -5,10 +5,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
+
 from .sweep import (
     RESULT_COLUMNS,
     _merge_map,
     _partition_runs,
+    _plot_optimal_predictions,
     _plot_sample_curves,
     _sample_counts,
     _sample_count_tick,
@@ -17,6 +20,43 @@ from .sweep import (
 
 
 class SweepPlotTests(unittest.TestCase):
+    def test_optimal_map_checkpoint_plots_results_and_loss(self):
+        summary = [{
+            "frozen_hidden_layers": 2,
+            "max_samples": 1_000,
+            "epochs": 50,
+            "repeats": 1,
+            "mean_wasserstein": 0.25,
+        }]
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            directory = Path(temporary_directory)
+            checkpoint = directory / "run_checkpoint.pt"
+            checkpoint.touch()
+            np.savez(
+                directory / "run_generated.npz",
+                wasserstein_validation=[],
+                wasserstein_generated=[],
+                wasserstein_distance_value=0.25,
+                wasserstein_method="sliced",
+            )
+            rows = [{
+                "frozen_hidden_layers": 2,
+                "max_samples": 1_000,
+                "epochs": 50,
+                "repeat": 1,
+                "checkpoint": str(checkpoint),
+                "wasserstein_method": "sliced",
+            }]
+
+            with patch("model.sweep.plot_checkpoint") as plot_checkpoint:
+                paths = _plot_optimal_predictions(
+                    rows, summary, directory, None, "summary",
+                )
+
+        plot_checkpoint.assert_called_once()
+        self.assertEqual(plot_checkpoint.call_args.kwargs["plot"], "both")
+        self.assertEqual(paths, [plot_checkpoint.call_args.kwargs["results_output_path"]])
+
     def test_sample_curve_displays_model_and_data_name(self):
         summary = [
             {

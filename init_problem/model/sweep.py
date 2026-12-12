@@ -524,7 +524,7 @@ def _plot_optimal_predictions(
             )
             plot_checkpoint(
                 checkpoint,
-                plot="results",
+                plot="both",
                 results_view=results_view,
                 wasserstein_method=result["wasserstein_method"],
                 results_output_path=output,
