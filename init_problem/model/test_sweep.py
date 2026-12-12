@@ -5,7 +5,131 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from .sweep import RESULT_COLUMNS, _merge_map, _partition_runs, _sample_counts
+from .sweep import (
+    RESULT_COLUMNS,
+    _merge_map,
+    _partition_runs,
+    _plot_sample_curves,
+    _sample_counts,
+    _sample_count_tick,
+    _summarize,
+)
+
+
+class SweepPlotTests(unittest.TestCase):
+    def test_sample_curve_displays_model_and_data_name(self):
+        summary = [
+            {
+                "frozen_hidden_layers": 0,
+                "max_samples": samples,
+                "epochs": 25,
+                "mean_wasserstein": 0.5,
+            }
+            for samples in (1_000, 10_000)
+        ]
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patch("matplotlib.axes.Axes.text", autospec=True) as add_text:
+                _plot_sample_curves(
+                    summary, Path(temporary_directory),
+                    {"max_samples": "Training samples"},
+                    figure_label="Flow | data",
+                )
+
+        self.assertEqual(add_text.call_args.args[3], "Flow | data")
+
+    def test_trend_figure_displays_model_and_data_name(self):
+        rows = [
+            {"sweep": "training_samples", "value": 1_000, "wasserstein_distance": 0.5},
+            {"sweep": "training_samples", "value": 10_000, "wasserstein_distance": 0.4},
+            {"sweep": "frozen_layers", "value": 0, "wasserstein_distance": 0.3},
+            {"sweep": "epochs", "value": 25, "wasserstein_distance": 0.2},
+        ]
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patch("matplotlib.figure.Figure.text", autospec=True) as add_text:
+                _summarize(
+                    rows, Path(temporary_directory),
+                    figure_label="Diffusion | data",
+                )
+
+        self.assertEqual(add_text.call_args.args[3], "Diffusion | data")
+
+    def test_sample_curve_preserves_colors_and_uses_distinct_line_styles(self):
+        summary = [
+            {
+                "frozen_hidden_layers": 0,
+                "max_samples": samples,
+                "epochs": epochs,
+                "mean_wasserstein": 0.5,
+            }
+            for epochs in range(25, 251, 25)
+            for samples in (1_000, 10_000)
+        ]
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patch("matplotlib.axes.Axes.plot", autospec=True) as plot:
+                _plot_sample_curves(
+                    summary, Path(temporary_directory),
+                    {"max_samples": "Training samples"},
+                )
+
+        styles = [
+            call.kwargs["linestyle"]
+            for call in plot.call_args_list
+        ]
+        self.assertEqual(len(styles), 10)
+        self.assertEqual(len(set(styles)), len(styles))
+        self.assertTrue(all("color" not in call.kwargs for call in plot.call_args_list))
+
+    def test_sample_count_tick_uses_three_significant_digits(self):
+        self.assertEqual(_sample_count_tick(1_100, None), "1.1")
+        self.assertEqual(_sample_count_tick(203_000, None), "203")
+
+    def test_sample_curve_uses_requested_sample_scale(self):
+        summary = [
+            {
+                "frozen_hidden_layers": 0,
+                "max_samples": samples,
+                "epochs": 25,
+                "mean_wasserstein": 0.5,
+            }
+            for samples in (1_000, 10_000)
+        ]
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patch("matplotlib.axes.Axes.set_xscale", autospec=True) as set_xscale:
+                _plot_sample_curves(
+                    summary, Path(temporary_directory),
+                    {"max_samples": "Training samples"}, "log",
+                )
+                self.assertEqual(set_xscale.call_count, 1)
+                self.assertEqual(set_xscale.call_args.args[1], "log")
+
+            with patch("matplotlib.axes.Axes.set_xscale", autospec=True) as set_xscale:
+                _plot_sample_curves(
+                    summary, Path(temporary_directory),
+                    {"max_samples": "Training samples"}, "linear",
+                )
+                set_xscale.assert_not_called()
+
+    def test_standard_trend_uses_log_scale_only_for_training_samples(self):
+        rows = [
+            {"sweep": "training_samples", "value": 1_000, "wasserstein_distance": 0.5},
+            {"sweep": "training_samples", "value": 10_000, "wasserstein_distance": 0.4},
+            {"sweep": "frozen_layers", "value": 0, "wasserstein_distance": 0.3},
+            {"sweep": "epochs", "value": 25, "wasserstein_distance": 0.2},
+        ]
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patch("matplotlib.axes.Axes.set_xscale", autospec=True) as set_xscale:
+                _summarize(rows, Path(temporary_directory), sample_scale="log")
+                self.assertEqual(set_xscale.call_count, 1)
+                self.assertEqual(set_xscale.call_args.args[1], "log")
+
+            with patch("matplotlib.axes.Axes.set_xscale", autospec=True) as set_xscale:
+                _summarize(rows, Path(temporary_directory), sample_scale="linear")
+                set_xscale.assert_not_called()
 
 
 class SweepPartitionTests(unittest.TestCase):

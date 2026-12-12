@@ -151,6 +151,8 @@ predictions/finetuning/diffusion/20261126_140118/
 Only the trend figure is generated for the sweep; per-run plots, generated
 sample archives, and prediction logs are skipped. Dataset arrays and the base
 checkpoint are loaded once, then each run is trained and evaluated in-process.
+Sweep trend and 2D map summary figures include a small model and dataset-name
+label; the label uses the dataset filename without its directory or extension.
 `md_time` and the Einstein, Kramers, and histogram-distance diagnostics are
 skipped because sweeps do not plot or log them. Checkpoints are not saved unless
 `--save-checkpoints` is passed; when enabled, the checkpoint paths are recorded
@@ -188,6 +190,9 @@ text, plus one line plot per frozen-layer level showing distance against
 training sample count (separate lines for each epoch count). Merging task
 shards uses the same plots. Available best-run prediction PNGs are also
 generated. Use `--plot-type 3d` for one interactive 3D scatter instead.
+With `--sample-scale log`, the training-sample axes in `sweep_trends.png` and
+the per-frozen-layer sample curves use logarithmic scaling; matrix plots remain
+unchanged.
 Map plots use enlarged titles, labels, ticks, and legends; matrix sample-count
 ticks are vertical to keep them distinct. The Wasserstein color scale matches
 the matrix height, and its label matches the axis-label size. Training-sample

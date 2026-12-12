@@ -51,7 +51,7 @@ def _axis_label(axis, labels):
 
 
 def _sample_count_tick(value, _position):
-    return f"{value / 1_000:g}"
+    return f"{value / 1_000:.3g}"
 
 
 def _sample_counts(minimum, maximum, count, scale):
@@ -66,7 +66,9 @@ def _sample_counts(minimum, maximum, count, scale):
     return counts.tolist()
 
 #log files
-def _plot_map(summary, directory, plot_type, plot_axes):
+def _plot_map(
+    summary, directory, plot_type, plot_axes, sample_scale="linear", figure_label=None,
+):
     axes = tuple(
         key for key, value in summary[0].items()
         if key not in {"repeats", "mean_wasserstein"}
@@ -357,15 +359,26 @@ def _plot_map(summary, directory, plot_type, plot_axes):
                             frameon=True, framealpha=1,
                             borderpad=1.5, labelspacing=1.3, handletextpad=1.3,
                         )
+                    if figure_label:
+                        legend_axis.text(
+                            0.02, 0.02, figure_label, transform=legend_axis.transAxes,
+                            ha="left", va="bottom", fontsize=14, color="dimgray",
+                        )
                     figure.savefig(path, dpi=300)
                     plt.close(figure)
                     paths.append(path)
             if plot_type == "2d":
-                paths.extend(_plot_sample_curves(summary, directory, labels))
+                paths.extend(
+                    _plot_sample_curves(
+                        summary, directory, labels, sample_scale, figure_label,
+                    )
+                )
     return paths
 
 
-def _plot_sample_curves(summary, directory, labels):
+def _plot_sample_curves(
+    summary, directory, labels, sample_scale="linear", figure_label=None,
+):
     groups = defaultdict(list)
     for row in summary:
         groups[int(row["frozen_hidden_layers"])].append(row)
@@ -379,14 +392,21 @@ def _plot_sample_curves(summary, directory, labels):
         axis = figure.add_subplot(grid[0, 0])
         legend_axis = figure.add_subplot(grid[0, 1])
         legend_axis.set_axis_off()
-        for epoch_count, points in sorted(by_epochs.items()):
+        line_styles = ("-", "--", ":", "-.")
+        for index, (epoch_count, points) in enumerate(sorted(by_epochs.items())):
             points.sort(key=lambda row: int(row["max_samples"]))
+            line_style = (
+                line_styles[index] if index < len(line_styles)
+                else (0, (index + 1, 2, 1, 2))
+            )
             axis.plot(
                 [int(row["max_samples"]) for row in points],
                 [float(row["mean_wasserstein"]) for row in points],
                 marker="o", markersize=10, linewidth=3,
-                label=f"{epoch_count}",
+                linestyle=line_style, label=f"{epoch_count}",
             )
+        if sample_scale == "log":
+            axis.set_xscale("log")
         sample_counts = sorted({int(row["max_samples"]) for row in rows})
         if len(sample_counts) <= 10:
             axis.set_xticks(sample_counts)
@@ -407,6 +427,11 @@ def _plot_sample_curves(summary, directory, labels):
             borderpad=1.5, labelspacing=1.0,
             ncol=max(1, (len(by_epochs) + 19) // 20),
         )
+        if figure_label:
+            legend_axis.text(
+                0.02, 0.02, figure_label, transform=legend_axis.transAxes,
+                ha="left", va="bottom", fontsize=14, color="dimgray",
+            )
         figure_path = directory / f"sweep_map_samples_vs_wasserstein_frozen_{frozen_layers}.png"
         figure.savefig(figure_path, dpi=300)
         plt.close(figure)
@@ -517,6 +542,8 @@ def _summarize(
     results_view="summary",
     include_result_plots=False,
     allow_incomplete=False,
+    sample_scale="linear",
+    figure_label=None,
 ):
     if mapping:
         axis_fields = [
@@ -543,7 +570,9 @@ def _summarize(
             writer.writeheader()
             writer.writerows(summary)
 
-        figures = _plot_map(summary, directory, plot_type, plot_axes)
+        figures = _plot_map(
+            summary, directory, plot_type, plot_axes, sample_scale, figure_label,
+        )
         if include_result_plots and plot_type == "2d":
             figures.extend(
                 _plot_optimal_predictions(
@@ -592,10 +621,17 @@ def _summarize(
                 marker="o", markersize=7, capsize=4,
             )
             axis.set(title=label, xlabel=label, ylabel="Wasserstein-2 distance (mean ± SD)")
+            if name == "training_samples" and sample_scale == "log":
+                axis.set_xscale("log")
             axis.tick_params(axis="both", pad=6)
             if len(points) > 5:
                 axis.tick_params(axis="x", labelrotation=45)
             axis.grid(True, alpha=0.3)
+        if figure_label:
+            figure.text(
+                0.995, 0.005, figure_label, ha="right", va="bottom",
+                fontsize=9, color="dimgray",
+            )
     figure.savefig(figure_path, dpi=180)
     plt.close(figure)
     return [figure_path]
@@ -727,6 +763,8 @@ def _merge_map(
         results_view=results_view or config.get("results_view", "summary"),
         include_result_plots=True,
         allow_incomplete=allow_incomplete,
+        sample_scale=config.get("sample_scale", "linear"),
+        figure_label=f"{config['model'].capitalize()} | {Path(config['data']).stem}",
     )
     log_path = _log_best_map(directory, config["model"], config["wasserstein_method"])
     print(f"Merged {len(rows)} runs in {directory}")
@@ -1278,7 +1316,8 @@ def main(argv=None):
         if rows and (not mapping or args.task_count == 1):
             _summarize(
                 rows, sweep_dir, mapping, args.plot_type or "2d", args.plot_axes,
-                args.results_view or "summary",
+                args.results_view or "summary", sample_scale=args.sample_scale,
+                figure_label=f"{model.capitalize()} | {args.data.stem}",
             )
         remaining = str(timedelta(seconds=round(eta))) if eta is not None else "unknown"
         print(
@@ -1301,6 +1340,8 @@ def main(argv=None):
         figures = _summarize(
             rows, sweep_dir, mapping, args.plot_type or "2d", args.plot_axes,
             args.results_view or "summary", include_result_plots=mapping,
+            sample_scale=args.sample_scale,
+            figure_label=f"{model.capitalize()} | {args.data.stem}",
         )
         if mapping:
             log_path = _log_best_map(sweep_dir, model, args.wasserstein_method)
