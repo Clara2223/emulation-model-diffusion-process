@@ -17,7 +17,7 @@ from .data import (
     get_chain_geometry,
     holdout_count,
 )
-from .model_2D import DEVICE, SIGMA_MIN
+from .model_2D import DEVICE, SIGMA_MAX, SIGMA_MIN
 from .prob_distance import (
     prepare_wasserstein_samples,
     wasserstein_2_1d,
@@ -44,6 +44,20 @@ LOG_FIELDS = ["timestamp",
     "best_parameters",
     "repeats",
 ]
+
+
+def _validate_field_tau(field_tau):
+    if field_tau is not None and (
+        not np.isfinite(field_tau) or not 0.0 <= field_tau <= 1.0
+    ):
+        raise ValueError("field_tau must be between 0 and 1")
+
+
+def _sigma_for_field_tau(field_tau):
+    if field_tau is None:
+        return float(SIGMA_MIN)
+    _validate_field_tau(field_tau)
+    return float(SIGMA_MIN * np.exp(field_tau * np.log(SIGMA_MAX / SIGMA_MIN)))
 
 
 #diffusion model predictions
@@ -558,7 +572,9 @@ def plot_trajectory_comparison(
     late_time=None,
     field_initial_position=None,
     n_cells=8,
+    field_tau=None,
 ):
+    _validate_field_tau(field_tau)
     reference = np.asarray(reference)
     reference_time = np.asarray(reference_time)
     generated = np.asarray(generated)
@@ -828,6 +844,7 @@ def plot_trajectory_comparison(
         field_initial_position,
         show_quiver_key=False,
         n_cells=n_cells,
+        field_tau=field_tau,
     )
 
     # [2, 2] Same field at a second time, defaulting to the archive midpoint.
@@ -859,6 +876,7 @@ def plot_trajectory_comparison(
         field_initial_position,
         show_quiver_key=False,
         n_cells=n_cells,
+        field_tau=field_tau,
     )
     shared_field_strength = max(primary_magnitude, secondary_magnitude)
     if shared_field_strength > 0:
@@ -930,7 +948,9 @@ def plot_learned_field(
     physical_time,
     initial_position,
     n_cells=8,
+    field_tau=None,
 ):
+    _validate_field_tau(field_tau)
     training_positions = np.asarray(training_positions)
     if training_positions.ndim == 3:
         training_positions = training_positions.reshape(-1, training_positions.shape[-1])
@@ -959,6 +979,7 @@ def plot_learned_field(
         physical_time,
         initial_position,
         n_cells=n_cells,
+        field_tau=field_tau,
     )
     fig.savefig(output, dpi=160)
     plt.close(fig)
@@ -982,7 +1003,9 @@ def _plot_conditional_3d_field(
     initial_position,
     show_quiver_key=True,
     n_cells=8,
+    field_tau=None,
 ):
+    _validate_field_tau(field_tau)
     x = np.linspace(x_min, x_max, 17)
     y = np.linspace(y_min, y_max, 15)
     X, Y = np.meshgrid(x, y)
@@ -1042,15 +1065,19 @@ def _plot_conditional_3d_field(
     model.eval()
     with torch.no_grad():
         if model_type == "diffusion":
-            sigma = torch.full((len(states),), SIGMA_MIN, device=DEVICE)
+            sigma_value = _sigma_for_field_tau(field_tau)
+            sigma = torch.full((len(states),), sigma_value, device=DEVICE)
             field = model(states, sigma, condition_tensor).cpu().numpy()
             field = field[:, :2] / (state_std[:2] * period_scale)
-            field_label = f"Score ($\\sigma={SIGMA_MIN:g}$)"
+            field_label = f"Score ($\\sigma={sigma_value:g}$)"
+            if field_tau is not None:
+                field_label = f"Score ($\\tau={field_tau:g}, \\sigma={sigma_value:g}$)"
         else:
-            tau = torch.full((len(states),), 0.5, device=DEVICE)
+            selected_tau = 0.5 if field_tau is None else field_tau
+            tau = torch.full((len(states),), selected_tau, device=DEVICE)
             field = model(states, tau, condition_tensor).cpu().numpy()
             field = field[:, :2] * (state_std[:2] * period_scale)
-            field_label = "Learned velocity ($\\tau=0.5$)"
+            field_label = f"Learned velocity ($\\tau={selected_tau:g}$)"
 
     arrows = ax.quiver(
         X, Y, field[:, 0].reshape(X.shape), field[:, 1].reshape(Y.shape),
@@ -1163,7 +1190,9 @@ def _plot_learned_field(
     x_min,
     x_max,
     n_cells=8,
+    field_tau=None,
 ):
+    _validate_field_tau(field_tau)
     x = np.linspace(x_min, x_max, 17)
     y = np.linspace(-2.0, 2.0, 15)
     X, Y = np.meshgrid(x, y)
@@ -1218,23 +1247,21 @@ def _plot_learned_field(
     )
     reference_subset = reference_normalized[reference_indices]
     points = normalized_points.cpu().numpy()
-    sigma = float(SIGMA_MIN)
-    tau = 0.5
+    tau = 0.5 if field_tau is None else field_tau
+    sigma = _sigma_for_field_tau(field_tau)
 
     model_was_training = model.training
     model.eval()
     with torch.no_grad():
         if model_type == "diffusion":
             condition = torch.full(
-                (len(normalized_points),), SIGMA_MIN,
+                (len(normalized_points),), sigma,
                 dtype=torch.float32,
                 device=device,
             )
         else:
             condition = torch.full(
-                (len(normalized_points),), 0.5,
-                dtype=torch.float32,
-                device=device,
+                (len(normalized_points),), tau, dtype=torch.float32, device=device,
             )
         field = model(normalized_points, condition).cpu().numpy()
     model.train(model_was_training)
@@ -1286,9 +1313,43 @@ def _plot_learned_field(
             std_tensor.cpu().numpy().reshape(-1) / coordinate_factor
         )
         field /= physical_score_scale
-        label = f"Learned score ($\\sigma={SIGMA_MIN:g}$)"
+        label = f"Learned score ($\\sigma={sigma:g}$)"
+        if field_tau is not None:
+            label = f"Learned score ($\\tau={field_tau:g}, \\sigma={sigma:g}$)"
         analytical_label = r"Analytical Boltzmann score: $-\nabla V/k_BT$"
     else:
+        physical_velocity_scale = (
+            std_tensor.cpu().numpy().reshape(-1) / coordinate_factor
+        )
+        field *= physical_velocity_scale
+        label = f"Learned velocity ($\\tau={tau:g}$)"
+        if tau == 1.0:
+            ax.quiver(
+                X,
+                Y,
+                field[:, 0].reshape(X.shape),
+                field[:, 1].reshape(Y.shape),
+                color="tab:blue",
+                alpha=0.8,
+                angles="xy",
+                scale_units="xy",
+                zorder=4,
+            )
+            ax.text(
+                0.02,
+                0.98,
+                r"At $\tau=1$, the analytical flow target is undefined.",
+                transform=ax.transAxes,
+                va="top",
+                fontsize=7,
+            )
+            ax.legend(
+                handles=[Line2D([0], [0], color="tab:blue", label=label)],
+                loc="lower left",
+                fontsize=6,
+                framealpha=0.9,
+            )
+            return
         variance = (1.0 - tau) ** 2
         analytical_field = np.empty_like(points)
         for start in range(0, len(points), 32):
@@ -1305,12 +1366,7 @@ def _plot_learned_field(
                 weights[..., None] * target_velocities,
                 axis=1,
             )
-        physical_velocity_scale = (
-            std_tensor.cpu().numpy().reshape(-1) / coordinate_factor
-        )
-        field *= physical_velocity_scale
         analytical_field *= physical_velocity_scale
-        label = f"Learned velocity ($\\tau={tau:g}$)"
         analytical_label = (
             r"Analytical flow target (training data): "
             r"$v_\tau^*(x)=\mathbb{E}[(Z-x)/(1-\tau)\mid X_\tau=x]$"
@@ -1390,6 +1446,7 @@ def plot_results_legacy(
     n_cells=8,
     potential_energy_wasserstein_distance=None,
     validation_samples=None,
+    field_tau=None,
 ):
     if model_type not in {"diffusion", "flow"}:
         raise ValueError(f"Unsupported model type for plotting: {model_type}")
@@ -1549,7 +1606,7 @@ def plot_results_legacy(
     _plot_learned_field(
         axes[2, 0], model, model_type, true_samples, mean, std, potential_type,
         barrier_amplitude, barrier_width, period, well_amplitude, x_min, x_max,
-        n_cells=n_cells,
+        n_cells=n_cells, field_tau=field_tau,
     )
     axes[2, 0].set_title(
         "Learned score field" if model_type == "diffusion" else "Learned velocity field",
@@ -1635,6 +1692,7 @@ def plot_results(
     wasserstein_method="sliced",
     potential_energy_wasserstein_distance=None,
     validation_samples=None,
+    field_tau=None,
 ):
     if results_view not in RESULTS_VIEWS:
         raise ValueError(f"Unsupported results view: {results_view}")
@@ -1658,6 +1716,7 @@ def plot_results(
             n_cells=n_cells,
             potential_energy_wasserstein_distance=potential_energy_wasserstein_distance,
             validation_samples=validation_samples,
+            field_tau=field_tau,
         )
 
     panels = (
@@ -1870,6 +1929,7 @@ def plot_results(
             x_min,
             x_max,
             n_cells=n_cells,
+            field_tau=field_tau,
         )
         ax.set_title(
             "Learned score field"
@@ -1949,6 +2009,7 @@ def plot_checkpoint(
     results_view="summary",
     wasserstein_method="sliced",
     results_output_path=None,
+    field_tau=None,
 ):
     from .checkpoint import (
         checkpoint_settings,
@@ -1957,6 +2018,7 @@ def plot_checkpoint(
     )
 
     checkpoint_path = Path(checkpoint_path)
+    _validate_field_tau(field_tau)
     checkpoint = load_training_checkpoint(checkpoint_path)
     settings = checkpoint_settings(checkpoint_path, checkpoint)
     run_name = checkpoint_path.stem.removesuffix("_checkpoint")
@@ -2144,6 +2206,7 @@ def plot_checkpoint(
                 selected_field_time,
                 field_initial_position,
                 n_cells=n_cells,
+                field_tau=field_tau,
             )
             print(f"Learned field plot saved to {field_output}")
             return
@@ -2343,6 +2406,7 @@ def plot_checkpoint(
             late_time=late_time,
             field_initial_position=field_initial_position,
             n_cells=n_cells,
+            field_tau=field_tau,
         )
     else:
         from .data import get_potential_settings, load_equilibrium_bundle
@@ -2503,6 +2567,7 @@ def plot_checkpoint(
             wasserstein_distance_value=wasserstein_distance_value,
             wasserstein_method=wasserstein_method,
             potential_energy_wasserstein_distance=potential_energy_wasserstein_distance,
+            field_tau=field_tau,
         )
         if resample or not generated_path.exists():
             np.savez_compressed(generated_path, generated=generated)
@@ -2554,6 +2619,14 @@ def main():
         help="Physical MD time for the second learned-field panel (default: middle saved frame)",
     )
     parser.add_argument(
+        "--field-tau",
+        type=float,
+        help=(
+            "Internal model time for the learned field (0-1); flow uses tau "
+            "directly and diffusion maps tau to its noise schedule."
+        ),
+    )
+    parser.add_argument(
         "--early-time",
         type=float,
         help="Physical MD time for generated samples in panel [0,0] (default: first saved frame)",
@@ -2600,6 +2673,18 @@ def main():
         parser.error("--field-time requires --plot results, --plot both, or --plot field")
     if args.field_time_secondary is not None and args.plot not in {"results", "both"}:
         parser.error("--field-time-secondary requires --plot results or --plot both")
+    if args.field_tau is not None and (
+        not np.isfinite(args.field_tau) or not 0.0 <= args.field_tau <= 1.0
+    ):
+        parser.error("--field-tau must be between 0 and 1")
+    if args.field_tau is not None and args.plot not in {"results", "both", "field"}:
+        parser.error("--field-tau requires --plot results, --plot both, or --plot field")
+    if (
+        args.field_tau is not None
+        and args.plot in {"results", "both"}
+        and args.results_view not in {"summary", "legacy", "learned-field"}
+    ):
+        parser.error("--field-tau requires a results view that includes the learned field")
     if (
         (args.early_time is not None or args.late_time is not None)
         and args.plot not in {"results", "both"}
@@ -2633,6 +2718,7 @@ def main():
         args.generated_samples,
         args.results_view,
         args.wasserstein_method,
+        field_tau=args.field_tau,
     )
 
 

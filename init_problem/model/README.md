@@ -35,6 +35,21 @@ python -m model.predict --checkpoint predictions/path_to_checkpoint.pt \
   --plot results --results-view learned-field
 ```
 
+The learned-field panel defaults to diffusion's minimum noise scale
+(`sigma=0.02`) and flow `tau=0.5`. Pass `--field-tau` to select an internal
+time for both model types and for 2D or conditional 3D plots. Flow uses the
+value directly; diffusion maps it to
+`sigma = sigma_min * (sigma_max / sigma_min)**tau`. Values from 0 to 1 are
+accepted. At flow `tau=1`, the analytical target is undefined, so the 2D plot
+shows only the learned velocity field.
+
+For example, to plot a flow field at `tau=0.8`:
+
+```bash
+python -m model.predict --checkpoint predictions/path_to_checkpoint.pt \
+  --plot results --results-view learned-field --field-tau 0.8
+```
+
 `--results-view` accepts `summary` (the default 2-by-2), `legacy` (the original
 3-by-2 figure), or one full-size panel: `training-density`, `model-density`,
 `potential-energy`, `x-marginal`, `learned-field`, `trajectory`, or
