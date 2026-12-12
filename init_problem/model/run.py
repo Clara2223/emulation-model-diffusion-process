@@ -9,6 +9,7 @@ from .data import (
     evenly_spaced_indices,
     get_chain_geometry,
     get_potential_settings,
+    holdout_count,
     load_equilibrium_bundle,
     sample_selection_indices,
     training_validation_indices,
@@ -276,14 +277,11 @@ def run_training_and_eval(
         train_data[:, 0] = torch.remainder(train_data[:, 0], args.period) / args.period
         true_samples[:, 0] %= args.period
     validation_fraction = args.holdout_fraction if args.holdout_fraction is not None else 0.1
-    validation_size = max(
-        1,
-        int(round(len(train_data) * validation_fraction))
-        if args.holdout_fraction is not None
-        else int(len(train_data) * validation_fraction),
-    )
+    validation_size = holdout_count(len(train_data), validation_fraction)
     training_indices, validation_indices = training_validation_indices(
         len(train_data), validation_size,
+        shuffle=True,
+        seed=args.seed if args.seed is not None else 2026,
     )
     training_data = train_data[torch.from_numpy(training_indices)]
     validation_data = train_data[torch.from_numpy(validation_indices)]

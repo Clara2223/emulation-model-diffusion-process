@@ -28,15 +28,28 @@ def sample_selection_indices(
 
 
 def training_validation_indices(
-    total: int, validation_count: int,
+    total: int, validation_count: int, shuffle: bool = False, seed=None,
 ) -> tuple[np.ndarray, np.ndarray]:
     if validation_count == 1 and total > 1:
         validation_indices = np.array([total // 2], dtype=np.int64)
     else:
         validation_indices = evenly_spaced_indices(total, validation_count)
+    if shuffle:
+        validation_indices = np.random.default_rng(seed).permutation(validation_indices)
     training_mask = np.ones(total, dtype=bool)
     training_mask[validation_indices] = False
     return np.flatnonzero(training_mask), validation_indices
+
+
+def holdout_count(total: int, holdout_fraction: float) -> int:
+    """Calculate a fraction-based holdout while retaining at least two training samples."""
+    if total < 0:
+        raise ValueError("Sample count cannot be negative")
+    if not 0 < holdout_fraction < 1:
+        raise ValueError("Holdout fraction must be between zero and one")
+    if total <= 2:
+        return 0
+    return min(total - 2, max(1, int(round(total * holdout_fraction))))
 
 
 def _position_trajectories(positions: np.ndarray) -> np.ndarray:

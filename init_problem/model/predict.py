@@ -11,7 +11,12 @@ from matplotlib.lines import Line2D
 
 from MD.potentials import CHAIN_PERIOD, compute_potential as potential
 #from ..MD.potentials import CHAIN_PERIOD, compute_potential as potential
-from .data import STATE_DIM, evenly_spaced_indices, get_chain_geometry
+from .data import (
+    STATE_DIM,
+    evenly_spaced_indices,
+    get_chain_geometry,
+    holdout_count,
+)
 from .model_2D import DEVICE, SIGMA_MIN
 from .prob_distance import (
     prepare_wasserstein_samples,
@@ -2421,8 +2426,12 @@ def plot_checkpoint(
             holdout_fraction = 0.1
         if not 0 < holdout_fraction < 1:
             raise ValueError("Checkpoint holdout_fraction must be between 0 and 1")
-        holdout_count = max(1, int(round(len(true_samples) * holdout_fraction)))
-        holdout_indices = evenly_spaced_indices(len(true_samples), holdout_count)
+        holdout_size = holdout_count(len(true_samples), holdout_fraction)
+        holdout_indices = evenly_spaced_indices(len(true_samples), holdout_size)
+        holdout_seed = settings.get("seed")
+        holdout_indices = np.random.default_rng(
+            holdout_seed if holdout_seed is not None else 2026,
+        ).permutation(holdout_indices)
         validation_energy_samples = true_samples[holdout_indices].copy()
         validation_data = validation_energy_samples.copy()
         if potential_type == "chain":

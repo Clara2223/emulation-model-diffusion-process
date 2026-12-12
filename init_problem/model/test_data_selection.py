@@ -1,6 +1,10 @@
 import unittest
 
-from .data import sample_selection_indices, training_validation_indices
+from .data import (
+    holdout_count,
+    sample_selection_indices,
+    training_validation_indices,
+)
 
 
 class SampleSelectionTests(unittest.TestCase):
@@ -20,6 +24,20 @@ class SampleSelectionTests(unittest.TestCase):
     def test_single_validation_sample_is_centered_in_window(self):
         _, validation = training_validation_indices(10, 1)
         self.assertEqual(validation.tolist(), [5])
+
+    def test_holdout_uses_ten_percent_fraction(self):
+        self.assertEqual(holdout_count(100_000, 0.1), 10_000)
+
+    def test_holdout_is_clamped_to_leave_two_training_samples(self):
+        self.assertEqual(holdout_count(10, 0.1), 1)
+        self.assertEqual(holdout_count(3, 0.1), 1)
+        self.assertEqual(holdout_count(2, 0.1), 0)
+
+    def test_validation_indices_are_evenly_spaced_then_deterministically_shuffled(self):
+        _, validation_a = training_validation_indices(10, 3, shuffle=True, seed=2026)
+        _, validation_b = training_validation_indices(10, 3, shuffle=True, seed=2026)
+        self.assertEqual(validation_a.tolist(), validation_b.tolist())
+        self.assertEqual(set(validation_a.tolist()), {0, 3, 6})
 
 
 if __name__ == "__main__":

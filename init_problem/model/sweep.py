@@ -948,7 +948,10 @@ def _parser(mapping=False):
             help="With --merge, plot completed results even when some array runs are missing.",
         )
     parser.add_argument("--repeats", type=int, default=3)
-    parser.add_argument("--holdout-fraction", type=float, default=0.0001)
+    parser.add_argument(
+        "--holdout-fraction", type=float, default=0.1,
+        help="Fraction of selected training samples reserved for holdout (default: 10%%).",
+    )
     parser.add_argument("--trajectory", type=int, default=1)
     parser.add_argument("--period", type=float)
     parser.add_argument("--generated-samples", type=int, default=1_000)
