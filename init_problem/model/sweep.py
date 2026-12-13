@@ -21,6 +21,7 @@ import torch
 
 from .checkpoint import checkpoint_settings, load_training_checkpoint
 from .data import (
+    evenly_spaced_indices,
     get_chain_geometry,
     get_potential_settings,
     load_equilibrium_bundle,
@@ -38,12 +39,30 @@ LEGACY_RESULT_COLUMNS = [
     field for field in RESULT_COLUMNS
     if field != "potential_energy_wasserstein_distance"
 ]
+WASSERSTEIN_TEST_SIZE = 1_000
 DEFAULT_3D_AXES = ("epochs", "max_samples", "frozen_hidden_layers")
 MAP_TITLE_SIZE = 38
 MAP_LABEL_SIZE = 38
 MAP_TICK_SIZE = 35
 MAP_VALUE_SIZE = 30
 MAP_LEGEND_SIZE = 28
+
+
+def _split_wasserstein_test_samples(samples):
+    samples = np.asarray(samples)
+    if samples.ndim != 2 or samples.shape[1] < 2:
+        raise ValueError("Wasserstein test data must contain 2D position samples")
+    if len(samples) < WASSERSTEIN_TEST_SIZE:
+        raise ValueError(
+            f"Sweep requires at least {WASSERSTEIN_TEST_SIZE} samples "
+            "for its fixed Wasserstein test set"
+        )
+
+    test_indices = evenly_spaced_indices(len(samples), WASSERSTEIN_TEST_SIZE)
+    training_mask = np.ones(len(samples), dtype=bool)
+    training_mask[test_indices] = False
+    return samples[training_mask].copy(), samples[test_indices, :2].copy()
+
 
 def _axis_label(axis, labels):
     unit = " (1e3)" if axis == "max_samples" else ""
@@ -950,7 +969,10 @@ def _parser(mapping=False):
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument(
         "--holdout-fraction", type=float, default=0.1,
-        help="Fraction of selected training samples reserved for holdout (default: 10%%).",
+        help=(
+            "Fraction of selected training samples reserved for epoch validation "
+            "(default: 10%%); Wasserstein uses a separate fixed test set."
+        ),
     )
     parser.add_argument("--trajectory", type=int, default=1)
     parser.add_argument("--period", type=float)
@@ -1074,10 +1096,22 @@ def main(argv=None):
     _, true_samples, _, _ = data_bundle
     if true_samples.ndim != 2 or true_samples.shape[1] < 2:
         parser.error("Data must contain 2D positions for the requested trajectory")
-    available = len(true_samples)
+    try:
+        training_pool, wasserstein_test_data = _split_wasserstein_test_samples(
+            true_samples,
+        )
+    except ValueError as error:
+        parser.error(str(error))
+    available = len(training_pool)
+    data_bundle = (
+        data_bundle[0], training_pool, data_bundle[2], data_bundle[3],
+    )
     required_samples = args.sample_max if mapping else max(args.control_samples, args.sample_max)
     if required_samples > available:
-        parser.error("A requested training sample count exceeds the available trajectory")
+        parser.error(
+            "A requested training sample count exceeds the available trajectory "
+            "after reserving the Wasserstein test set"
+        )
 
     total = len(runs)
     output_parent = args.output_dir.expanduser().resolve() / model
@@ -1271,6 +1305,7 @@ def main(argv=None):
                     preloaded_checkpoint=checkpoint,
                     pretrained_settings=base_settings,
                     on_epoch_end=report_progress,
+                    wasserstein_test_data=wasserstein_test_data,
                     data_metadata=(
                         potential, barrier_amplitude, barrier_width, well_amplitude,
                         archive_period, n_cells,

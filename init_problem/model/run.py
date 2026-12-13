@@ -81,6 +81,7 @@ def run_training_and_eval(
     pretrained_settings=None,
     data_metadata=None,
     on_epoch_end=None,
+    wasserstein_test_data=None,
 ):
     #inputs 
     parser = argparse.ArgumentParser(description="Train a 2D position diffusion or flow model.")
@@ -420,18 +421,35 @@ def run_training_and_eval(
         (prediction_dir / f"2D/{potential_type}").mkdir(parents=True, exist_ok=True)
     output = prediction_dir / f"{run_name}_samples.png"
     loss_output = prediction_dir / f"{run_name}_loss.png"
+    potential_energy_reference = validation_data
+    wasserstein_reference = validation_data
+    if wasserstein_test_data is not None:
+        potential_energy_reference = np.asarray(wasserstein_test_data, dtype=np.float32)
+        if (
+            potential_energy_reference.ndim != 2
+            or potential_energy_reference.shape[1] < 2
+            or not len(potential_energy_reference)
+            or not np.isfinite(potential_energy_reference[:, :2]).all()
+        ):
+            raise ValueError("Wasserstein test data must contain finite 2D positions")
+        potential_energy_reference = potential_energy_reference[:, :2].copy()
+        wasserstein_reference = potential_energy_reference.copy()
+        if potential_type == "chain":
+            wrapped_x = np.remainder(potential_energy_reference[:, 0], args.period)
+            potential_energy_reference[:, 0] = wrapped_x
+            wasserstein_reference[:, 0] = wrapped_x / args.period
     (
         wasserstein_distance_value,
         wasserstein_validation,
         wasserstein_generated,
     ) = calculate_wasserstein_comparison(
-        validation_data,
+        wasserstein_reference,
         generated,
         x_period=args.period if potential_type == "chain" else None,
         method=args.wasserstein_method,
     )
     potential_energy_wasserstein_distance = calculate_potential_energy_wasserstein(
-        validation_data,
+        potential_energy_reference,
         generated,
         potential_type,
         barrier_amplitude=barrier_amplitude,

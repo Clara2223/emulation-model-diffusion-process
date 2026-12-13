@@ -15,6 +15,7 @@ from .sweep import (
     _plot_sample_curves,
     _sample_counts,
     _sample_count_tick,
+    _split_wasserstein_test_samples,
     _summarize,
 )
 
@@ -94,6 +95,24 @@ class SweepPlotTests(unittest.TestCase):
                 )
 
         self.assertEqual(add_text.call_args.args[3], "Diffusion | data")
+
+    def test_wasserstein_test_samples_are_fixed_and_excluded_from_training_pool(self):
+        samples = np.column_stack((
+            np.arange(2_500),
+            -np.arange(2_500),
+        ))
+
+        training_pool, test_samples = _split_wasserstein_test_samples(samples)
+
+        expected_indices = np.arange(1_000) * len(samples) // 1_000
+        self.assertEqual(len(test_samples), 1_000)
+        np.testing.assert_array_equal(test_samples, samples[expected_indices])
+        self.assertFalse(np.isin(test_samples[:, 0], training_pool[:, 0]).any())
+
+    def test_wasserstein_test_samples_require_at_least_1000_points(self):
+        samples = np.zeros((999, 2))
+        with self.assertRaisesRegex(ValueError, "at least 1000"):
+            _split_wasserstein_test_samples(samples)
 
     def test_sample_curve_preserves_colors_and_uses_distinct_line_styles(self):
         summary = [

@@ -4,6 +4,7 @@ Examples:
   python MD/TST_rate.py --target-transitions 1 --n-steps 100000000 --burn-in 50000
   python MD/TST_rate.py --barrier-height 5 --production-time 1000
   python MD/TST_rate.py --method pmf --data MD/train_data/example.npz
+  python -c 'from init_problem.MD.TST_rate import harmonic_tst; print(harmonic_tst(amplitude=3, well_width=0.5, well_separation=2)[1])'
 """
 
 import argparse
