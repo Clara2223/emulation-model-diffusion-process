@@ -54,8 +54,10 @@ python -m model.predict --checkpoint predictions/path_to_checkpoint.pt \
 3-by-2 figure), or one full-size panel: `training-density`, `model-density`,
 `potential-energy`, `x-marginal`, `learned-field`, `trajectory`, or
 `wasserstein`. The option works both while running and when plotting a saved
-2D checkpoint. A checkpoint's Wasserstein panel uses a fixed evenly spaced
-10% archive holdout by default, or its saved `holdout_fraction` when available.
+2D checkpoint. For 2D checkpoint replots, `--wasserstein-samples` controls the
+number of evenly spaced points selected from the full archive for W2 (default
+1000). Other validation and energy metrics retain their checkpoint holdout
+behavior.
 
 When viewing the optional trajectory panel, `--stop-time` limits it to that
 physical MD time; it defaults to the end of the data archive. For example, from

@@ -2010,6 +2010,7 @@ def plot_checkpoint(
     wasserstein_method="sliced",
     results_output_path=None,
     field_tau=None,
+    wasserstein_samples=1000,
 ):
     from .checkpoint import (
         checkpoint_settings,
@@ -2019,6 +2020,8 @@ def plot_checkpoint(
 
     checkpoint_path = Path(checkpoint_path)
     _validate_field_tau(field_tau)
+    if wasserstein_samples < 1:
+        raise ValueError("wasserstein_samples must be positive")
     checkpoint = load_training_checkpoint(checkpoint_path)
     settings = checkpoint_settings(checkpoint_path, checkpoint)
     run_name = checkpoint_path.stem.removesuffix("_checkpoint")
@@ -2421,28 +2424,9 @@ def plot_checkpoint(
         mean = torch.as_tensor(settings["mean"], dtype=torch.float32, device=DEVICE)
         std = torch.as_tensor(settings["std"], dtype=torch.float32, device=DEVICE)
         using_saved_samples = generated_path.exists() and not resample
-        saved_wasserstein = None
         if using_saved_samples:
             with np.load(generated_path) as data:
                 generated = data["generated"]
-                comparison_fields = {
-                    "wasserstein_validation",
-                    "wasserstein_generated",
-                    "wasserstein_distance_value",
-                    "wasserstein_method",
-                }
-                present_fields = comparison_fields.intersection(data.files)
-                if present_fields and present_fields != comparison_fields:
-                    raise ValueError(
-                        f"Incomplete saved Wasserstein comparison in {generated_path}"
-                    )
-                if present_fields:
-                    saved_wasserstein = {
-                        "validation": data["wasserstein_validation"].copy(),
-                        "generated": data["wasserstein_generated"].copy(),
-                        "distance": float(data["wasserstein_distance_value"]),
-                        "method": str(data["wasserstein_method"].item()),
-                    }
         elif model_name == "diffusion":
             generated = sample_score(
                 model,
@@ -2517,28 +2501,25 @@ def plot_checkpoint(
         wasserstein_validation = wasserstein_generated = None
         wasserstein_distance_value = None
         if results_view in {"summary", "wasserstein"}:
-            if saved_wasserstein is not None:
-                wasserstein_validation = saved_wasserstein["validation"]
-                wasserstein_generated = saved_wasserstein["generated"]
-                wasserstein_distance_value = (
-                    saved_wasserstein["distance"]
-                    if saved_wasserstein["method"] == wasserstein_method
-                    else wasserstein_distance(
-                        wasserstein_validation, wasserstein_generated,
-                        method=wasserstein_method,
-                    )
+            wasserstein_size = min(wasserstein_samples, len(true_samples))
+            wasserstein_indices = evenly_spaced_indices(
+                len(true_samples), wasserstein_size,
+            )
+            wasserstein_data = true_samples[wasserstein_indices].copy()
+            if potential_type == "chain":
+                wasserstein_data[:, 0] = (
+                    np.remainder(wasserstein_data[:, 0], period) / period
                 )
-            else:
-                (
-                    wasserstein_distance_value,
-                    wasserstein_validation,
-                    wasserstein_generated,
-                ) = calculate_wasserstein_comparison(
-                    validation_data,
-                    generated,
-                    x_period=period if potential_type == "chain" else None,
-                    method=wasserstein_method,
-                )
+            (
+                wasserstein_distance_value,
+                wasserstein_validation,
+                wasserstein_generated,
+            ) = calculate_wasserstein_comparison(
+                wasserstein_data,
+                generated,
+                x_period=period if potential_type == "chain" else None,
+                method=wasserstein_method,
+            )
         result_output = (
             Path(results_output_path) if results_output_path is not None
             else output_dir / f"{run_name}_samples.png"
@@ -2595,6 +2576,12 @@ def main():
         choices=("exact", "sinkhorn", "sliced"),
         default="sliced",
         help="Wasserstein metric used in the results figure.",
+    )
+    parser.add_argument(
+        "--wasserstein-samples",
+        type=int,
+        default=1000,
+        help="Number of evenly spaced archive samples for the 2D checkpoint W2 comparison (default: 1000).",
     )
     parser.add_argument(
         "--loss-curves",
@@ -2702,6 +2689,8 @@ def main():
         parser.error("--generated-samples requires --resample")
     if args.generated_samples is not None and args.generated_samples < 1:
         parser.error("--generated-samples must be positive")
+    if args.wasserstein_samples < 1:
+        parser.error("--wasserstein-samples must be positive")
     plot_checkpoint(
         args.checkpoint,
         args.plot,
@@ -2719,6 +2708,7 @@ def main():
         args.results_view,
         args.wasserstein_method,
         field_tau=args.field_tau,
+        wasserstein_samples=args.wasserstein_samples,
     )
 
 
